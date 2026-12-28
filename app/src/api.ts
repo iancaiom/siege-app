@@ -313,7 +313,8 @@ let catalogCache: Monster[] | null = null;
 async function loadCatalog(force = false): Promise<Monster[]> {
   if (catalogCache && !force) return catalogCache;
   const url = `${import.meta.env.BASE_URL}catalog.json`;
-  const res = await fetch(url, { cache: force ? "reload" : "default" });
+  // O Pages manda guardar por 10 min; "no-cache" confere se há versão nova.
+  const res = await fetch(url, { cache: force ? "reload" : "no-cache" });
   if (!res.ok) {
     throw new Error(
       "Não consegui carregar o catálogo de monstros (catalog.json). Ele é gerado no build a partir do swgt.io; confira se o deploy do GitHub Pages terminou.",
