@@ -23,4 +23,5 @@ cd app && npm ci && npm run dev
 ```
 
 Cada push na `main` publica o site (`.github/workflows/pages.yml`).
-`node scripts/sync-catalog.mjs` atualiza o catálogo de monstros.
+`node scripts/sync-catalog.mjs` atualiza o catálogo de monstros; com `--skills`,
+também as habilidades (955 páginas do swgt.io, leva alguns minutos).

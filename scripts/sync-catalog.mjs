@@ -3,9 +3,10 @@
 // Uso: node scripts/sync-catalog.mjs [--skills]
 //   --skills  também busca as habilidades de cada monstro (955 páginas;
 //             lento, rode só de vez em quando e commite o resultado).
+// Sem --skills, as habilidades já gravadas no catálogo são mantidas.
 // Miniaturas NÃO são baixadas: o app carrega direto do CDN do swgt.io.
 // A miniatura do Fire Slime (12202) é bloqueada e nunca referenciada.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +25,10 @@ const outPath = join(
 function decodeEntities(s) {
   return s
     .replace(/&nbsp;/g, " ")
+    .replace(/&rsquo;/g, "’")
+    .replace(/&middot;/g, "·")
+    .replace(/&ordm;/g, "º")
+    .replace(/&ndash;/g, "–")
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#0?39;|&apos;/g, "'")
@@ -75,7 +80,7 @@ function parseCatalog(html) {
 
 async function fetchSkills(monster) {
   const html = await fetchText(`https://swgt.io/monsterSearch/?com2usID=${monster.id}`);
-  const chunks = html.split("monster-skill-card-compact").slice(1);
+  const chunks = html.split('class="monster-skill-card monster-skill-card-compact"').slice(1);
   const skills = [];
   for (const chunk of chunks) {
     const name = chunk.match(/skill-name[^>]*>([\s\S]*?)<\/div>/)?.[1];
@@ -83,7 +88,8 @@ async function fetchSkills(monster) {
     const icon = chunk.match(/skills\/([^"]+\.png)/)?.[1];
     if (!name || !stripTags(name)) continue;
     skills.push({
-      name: stripTags(name),
+      // O site repete o selo: "Nome (Passive) Passive".
+      name: stripTags(name).replace(/\(Passive\) Passive$/, "(Passive)"),
       description: desc ? stripTags(desc) : "",
       iconUrl: icon ? `${CDN}/skills/${icon}` : null,
     });
@@ -99,21 +105,34 @@ if (monsters.length < 100) {
 }
 monsters.sort((a, b) => a.element.localeCompare(b.element) || a.name.localeCompare(b.name));
 
+// Parte das habilidades já gravadas: nada se perde se o swgt.io falhar.
+const previous = await readFile(outPath, "utf8").then(JSON.parse, () => ({ monsters: [] }));
+const previousSkills = new Map(previous.monsters.map((m) => [m.id, m.skills]));
+for (const monster of monsters) monster.skills = previousSkills.get(monster.id) ?? [];
+
 if (withSkills) {
   let done = 0;
+  const failed = [];
   const queue = [...monsters];
   async function worker() {
     while (queue.length) {
       const monster = queue.shift();
-      try {
-        monster.skills = await fetchSkills(monster);
-      } catch {
-        monster.skills = [];
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const skills = await fetchSkills(monster);
+          if (skills.length === 0) throw new Error("nenhuma habilidade na página");
+          monster.skills = skills;
+          break;
+        } catch (e) {
+          if (attempt === 3) failed.push(`${monster.id} ${monster.name}: ${e.message}`);
+          else await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+        }
       }
       if (++done % 100 === 0) console.log(`habilidades: ${done}/${monsters.length}`);
     }
   }
-  await Promise.all(Array.from({ length: 6 }, worker));
+  await Promise.all(Array.from({ length: 4 }, worker));
+  if (failed.length) console.warn(`Sem atualizar (${failed.length}):\n${failed.join("\n")}`);
 }
 
 await mkdir(dirname(outPath), { recursive: true });
