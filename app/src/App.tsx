@@ -1,0 +1,2699 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Camera,
+  Check,
+  ChevronDown,
+  Crown,
+  Eye,
+  ImagePlus,
+  Info,
+  Layers,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  Star,
+  Swords,
+  Target,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+  Settings as SettingsIcon,
+} from "lucide-react";
+import { api, vsIconBoxes, type ApiResponse, type IconBox, type Settings } from "./api";
+import { SettingsSheet } from "./SettingsSheet";
+
+type State = ApiResponse<typeof api, "getState">;
+type Monster = State["monsters"][number];
+type Formation = State["formations"][number];
+type Player = State["players"][number];
+type RunePrint = Formation["prints"][number];
+type Kind = "defense" | "counter";
+
+const ACTIVE_PLAYER_KEY = "siege-active-player-id";
+const PLAYER_COLORS = [
+  "#e8b33d", "#38bdf8", "#f87171", "#4ade80",
+  "#a78bfa", "#fb923c", "#2dd4bf", "#f472b6",
+];
+
+function playerColor(playerId: number): string {
+  return PLAYER_COLORS[Math.abs(playerId) % PLAYER_COLORS.length] ?? PLAYER_COLORS[0] ?? "#e8b33d";
+}
+
+function PlayerAvatar({ player, sizeClass = "h-7 w-7 text-xs" }: { player: Player; sizeClass?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={`${sizeClass} flex shrink-0 items-center justify-center rounded-full font-display font-bold text-[#101828]`}
+      style={{ background: playerColor(player.id) }}
+    >
+      {player.name.trim().slice(0, 1).toUpperCase() || "?"}
+    </span>
+  );
+}
+
+/**
+ * Prints que valem para um jogador num contexto: o conjunto geral é a base e,
+ * contra uma defesa alvo específica, o print específico substitui o geral no
+ * mesmo slot (os mesmos monstros podem usar runas diferentes por defesa).
+ */
+function effectivePrints(
+  formation: Formation,
+  playerId: number,
+  contextDefenseId: number | null,
+): Map<string, { print: RunePrint; specific: boolean }> {
+  const map = new Map<string, { print: RunePrint; specific: boolean }>();
+  for (const print of formation.prints) {
+    if (print.playerId !== playerId) continue;
+    if (print.contextDefenseId === null) {
+      map.set(`${print.position}-${print.slot}`, { print, specific: false });
+    }
+  }
+  if (contextDefenseId !== null) {
+    for (const print of formation.prints) {
+      if (print.playerId !== playerId) continue;
+      if (print.contextDefenseId === contextDefenseId) {
+        map.set(`${print.position}-${print.slot}`, { print, specific: true });
+      }
+    }
+  }
+  return map;
+}
+
+function printCountFor(
+  formation: Formation,
+  playerId: number,
+  position: number,
+  contextDefenseId: number | null,
+): number {
+  let count = 0;
+  for (const key of effectivePrints(formation, playerId, contextDefenseId).keys()) {
+    if (key.startsWith(`${position}-`)) count++;
+  }
+  return count;
+}
+
+function exactRuneNote(
+  formation: Formation,
+  playerId: number,
+  contextDefenseId: number | null,
+): string {
+  return (
+    formation.runeNotes.find(
+      (n) => n.playerId === playerId && n.contextDefenseId === contextDefenseId,
+    )?.notes ?? ""
+  );
+}
+
+function effectiveRuneNote(
+  formation: Formation,
+  playerId: number,
+  contextDefenseId: number | null,
+): string {
+  const specific = exactRuneNote(formation, playerId, contextDefenseId);
+  if (specific || contextDefenseId === null) return specific;
+  return exactRuneNote(formation, playerId, null);
+}
+
+const ELEMENTS = [
+  { key: "Water", label: "Água", color: "#38bdf8" },
+  { key: "Fire", label: "Fogo", color: "#f87171" },
+  { key: "Wind", label: "Vento", color: "#eab308" },
+  { key: "Light", label: "Luz", color: "#d9c26a" },
+  { key: "Dark", label: "Trevas", color: "#a78bfa" },
+] as const;
+
+const ARCHETYPE_PT: Record<string, string> = {
+  Attack: "Ataque",
+  Defense: "Defesa",
+  HP: "HP",
+  Support: "Suporte",
+  Material: "Material",
+};
+
+const PRINT_SLOTS = [
+  { slot: "rune1", label: "Runa 1" },
+  { slot: "rune2", label: "Runa 2" },
+  { slot: "rune3", label: "Runa 3" },
+  { slot: "rune4", label: "Runa 4" },
+  { slot: "rune5", label: "Runa 5" },
+  { slot: "rune6", label: "Runa 6" },
+  { slot: "artifact1", label: "Artefato 1" },
+  { slot: "artifact2", label: "Artefato 2" },
+] as const;
+type PrintSlot = (typeof PRINT_SLOTS)[number]["slot"];
+
+function elementInfo(element: string) {
+  return ELEMENTS.find((e) => e.key === element) ?? ELEMENTS[0];
+}
+
+function normalize(s: string): string {
+  return s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
+
+interface CompressedImage {
+  dataBase64: string;
+  mimeType: string;
+  previewUrl: string;
+}
+
+async function compressImage(file: File, maxDim: number, quality = 0.84): Promise<CompressedImage> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx2d = canvas.getContext("2d");
+  if (!ctx2d) throw new Error("Não consegui processar a imagem.");
+  ctx2d.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  const dataUrl = canvas.toDataURL("image/jpeg", quality);
+  return {
+    dataBase64: dataUrl.split(",")[1] ?? "",
+    mimeType: "image/jpeg",
+    previewUrl: dataUrl,
+  };
+}
+
+/**
+ * Recorta os 3 ícones do lado certo do VS no print de referência e amplia
+ * cada um, para o player conferir visualmente enquanto seleciona os
+ * monstros manualmente no catálogo. Nenhuma identificação automática.
+ */
+async function cropIcons(
+  file: File,
+  boxes: (IconBox | null)[],
+): Promise<CompressedImage[] | null> {
+  if (boxes.length !== 3 || boxes.some((b) => !b)) return null;
+  const bitmap = await createImageBitmap(file);
+  try {
+    const crops: CompressedImage[] = [];
+    for (const box of boxes) {
+      if (!box) return null;
+      if (box.w < 0.02 || box.w > 0.5 || box.h < 0.02 || box.h > 0.6) return null;
+      const marginX = box.w * 0.12;
+      const marginY = box.h * 0.12;
+      const sx = Math.max(0, (box.x - marginX) * bitmap.width);
+      const sy = Math.max(0, (box.y - marginY) * bitmap.height);
+      const sw = Math.min(bitmap.width - sx, (box.w + marginX * 2) * bitmap.width);
+      const sh = Math.min(bitmap.height - sy, (box.h + marginY * 2) * bitmap.height);
+      if (sw < 24 || sh < 24) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx2d = canvas.getContext("2d");
+      if (!ctx2d) return null;
+      ctx2d.drawImage(bitmap, sx, sy, sw, sh, 0, 0, 256, 256);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+      crops.push({
+        dataBase64: dataUrl.split(",")[1] ?? "",
+        mimeType: "image/jpeg",
+        previewUrl: dataUrl,
+      });
+    }
+    return crops;
+  } finally {
+    bitmap.close();
+  }
+}
+
+function MonsterIcon({
+  monster,
+  sizeClass = "h-16 w-16",
+}: {
+  monster: Monster;
+  sizeClass?: string;
+}) {
+  const el = elementInfo(monster.element);
+  if (monster.iconUrl) {
+    return (
+      <img
+        src={monster.iconUrl}
+        alt={monster.name}
+        loading="lazy"
+        className={`${sizeClass} rounded-xl object-cover`}
+        style={{ boxShadow: `0 0 0 2px ${el.color}` }}
+      />
+    );
+  }
+  return (
+    <div
+      aria-label={monster.name}
+      className={`${sizeClass} flex items-center justify-center rounded-xl font-display text-lg font-bold`}
+      style={{ background: `${el.color}33`, boxShadow: `inset 0 0 0 2px ${el.color}`, color: el.color }}
+    >
+      {monster.name.slice(0, 2).toUpperCase()}
+    </div>
+  );
+}
+
+function Stars({ count }: { count: number }) {
+  if (!count) return null;
+  return (
+    <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[var(--accent)]">
+      <Star size={11} fill="currentColor" aria-hidden />
+      {count}
+    </span>
+  );
+}
+
+type Sheet =
+  | { type: "form"; kind: Kind; editing?: Formation; presetTargets?: number[] }
+  | { type: "prints"; formationId: number; position: number; initialContext: number | null }
+  | { type: "targets"; counterId: number }
+  | { type: "players" }
+  | null;
+
+export function App() {
+  const queryClient = useQueryClient();
+  const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
+  const [tab, setTab] = useState<Kind>("defense");
+  const [search, setSearch] = useState("");
+  const [targetFilter, setTargetFilter] = useState<number | null>(null);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [detailMonsterId, setDetailMonsterId] = useState<number | null>(null);
+  const [viewer, setViewer] = useState<{ url: string; title: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Formation | null>(null);
+  const [notice, setNotice] = useState("");
+  const [activePlayerId, setActivePlayerId] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem(ACTIVE_PLAYER_KEY));
+      return Number.isInteger(saved) && saved > 0 ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [syncStatus, setSyncStatus] = useState<"idle" | "running" | "error">("idle");
+  const [showSettings, setShowSettings] = useState(false);
+  const [syncMessage, setSyncMessage] = useState("");
+  const syncStartedRef = useRef(false);
+
+  const data = state.data;
+  const monstersById = useMemo(
+    () => new Map((data?.monsters ?? []).map((m) => [m.id, m])),
+    [data],
+  );
+  const defenses = useMemo(
+    () => (data?.formations ?? []).filter((f) => f.kind === "defense"),
+    [data],
+  );
+  const counters = useMemo(
+    () => (data?.formations ?? []).filter((f) => f.kind === "counter"),
+    [data],
+  );
+  const players = data?.players ?? [];
+  const playersById = useMemo(
+    () => new Map(players.map((player) => [player.id, player])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data],
+  );
+  const activePlayer =
+    activePlayerId !== null ? playersById.get(activePlayerId) ?? null : null;
+  const legacyPrintCount = (data?.formations ?? []).reduce(
+    (sum, f) => sum + f.prints.filter((pr) => pr.playerId === null).length,
+    0,
+  );
+
+  const selectPlayer = (playerId: number | null) => {
+    setActivePlayerId(playerId);
+    try {
+      if (playerId === null) localStorage.removeItem(ACTIVE_PLAYER_KEY);
+      else localStorage.setItem(ACTIVE_PLAYER_KEY, String(playerId));
+    } catch {
+      // sem localStorage, a escolha vale só nesta sessão
+    }
+  };
+
+  useEffect(() => {
+    if (data && activePlayerId !== null && !playersById.has(activePlayerId)) {
+      selectPlayer(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, activePlayerId]);
+
+  const openPrints = (formation: Formation, position: number) => {
+    if (!activePlayer) {
+      setSheet({ type: "players" });
+      return;
+    }
+    setSheet({
+      type: "prints",
+      formationId: formation.id,
+      position,
+      initialContext:
+        formation.kind === "counter" &&
+        targetFilter !== null &&
+        formation.targetIds.includes(targetFilter)
+          ? targetFilter
+          : null,
+    });
+  };
+
+  const runSync = async (forceCatalog: boolean) => {
+    if (syncStatus === "running") return;
+    setSyncStatus("running");
+    setSyncMessage("");
+    try {
+      const current = await api.getState({});
+      if (forceCatalog || current.catalog.total === 0) {
+        setSyncMessage("Buscando monstros no swgt.io…");
+        await api.syncCatalog({});
+        await queryClient.invalidateQueries({ queryKey: ["state"] });
+      }
+      for (let round = 0; round < 20; round++) {
+        const r = await api.syncIcons({ limit: 120 });
+        await queryClient.invalidateQueries({ queryKey: ["state"] });
+        if (r.remaining === 0) break;
+        setSyncMessage(`Baixando miniaturas… faltam ${r.remaining}`);
+        if (r.downloaded === 0) {
+          throw new Error("Algumas miniaturas não baixaram. Toque em atualizar para tentar de novo.");
+        }
+      }
+      setSyncStatus("idle");
+      setSyncMessage("");
+    } catch (e) {
+      setSyncStatus("error");
+      setSyncMessage(e instanceof Error ? e.message : "Falha ao sincronizar com o swgt.io.");
+    }
+  };
+
+  useEffect(() => {
+    if (!data || syncStartedRef.current) return;
+    if (data.catalog.total === 0 || data.catalog.iconsReady < data.catalog.total) {
+      syncStartedRef.current = true;
+      void runSync(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => api.deleteFormation({ id }),
+    onSuccess: () => {
+      setConfirmDelete(null);
+      setNotice("Formação excluída.");
+      void queryClient.invalidateQueries({ queryKey: ["state"] });
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "Não consegui excluir."),
+  });
+
+  const formationMatches = (f: Formation, q: string): boolean => {
+    if (!q) return true;
+    const names = f.monsterIds
+      .map((id) => monstersById.get(id))
+      .filter(Boolean)
+      .map((m) => `${m?.name} ${m?.family}`)
+      .join(" ");
+    const targetNames = f.targetIds
+      .flatMap((tid) => data?.formations.find((x) => x.id === tid)?.monsterIds ?? [])
+      .map((id) => monstersById.get(id)?.name ?? "")
+      .join(" ");
+    const runeText = f.runeNotes.map((n) => n.notes).join(" ");
+    const creator =
+      f.createdByPlayerId !== null
+        ? playersById.get(f.createdByPlayerId)?.name ?? ""
+        : "";
+    return normalize(`${names} ${targetNames} ${f.notes} ${runeText} ${creator}`).includes(q);
+  };
+
+  const q = normalize(search);
+  const visibleDefenses = defenses.filter((f) => formationMatches(f, q));
+  const visibleCounters = counters.filter(
+    (f) =>
+      formationMatches(f, q) &&
+      (targetFilter === null || f.targetIds.includes(targetFilter)),
+  );
+  const filterDefense = targetFilter
+    ? defenses.find((f) => f.id === targetFilter)
+    : undefined;
+
+  const formationTitle = (f: Formation) =>
+    f.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ");
+
+  return (
+    <div className="flex h-dvh-safe flex-col bg-[var(--bg)] text-[var(--text)]">
+      <header className="z-30 shrink-0 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
+        <div className="mx-auto max-w-5xl px-4 pb-3">
+          <div className="flex items-center justify-between gap-2 pt-3">
+            <p className="font-display text-sm font-semibold tracking-widest text-[var(--dim)]">
+              SIEGE · FORMAÇÕES
+            </p>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label={
+                  activePlayer
+                    ? `Jogador atual: ${activePlayer.name}. Trocar de jogador`
+                    : "Selecionar ou criar jogador"
+                }
+                onClick={() => setSheet({ type: "players" })}
+                className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] py-1 pl-1 pr-2 text-xs font-bold"
+              >
+                {activePlayer ? (
+                  <>
+                    <PlayerAvatar player={activePlayer} sizeClass="h-6 w-6 text-[11px]" />
+                    <span className="max-w-24 truncate">{activePlayer.name}</span>
+                  </>
+                ) : (
+                  <>
+                    <Users size={16} className="ml-1 text-[var(--accent)]" aria-hidden />
+                    <span>Jogador</span>
+                  </>
+                )}
+                <ChevronDown size={14} className="text-[var(--dim)]" aria-hidden />
+              </button>
+              <button
+                type="button"
+                aria-label="Configurações do GitHub"
+                onClick={() => setShowSettings(true)}
+                className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--dim)] sm:px-3"
+              >
+                <SettingsIcon size={14} aria-hidden />
+                <span className="hidden sm:inline">GitHub</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Atualizar monstros do swgt.io"
+                onClick={() => void runSync(true)}
+                disabled={syncStatus === "running"}
+                className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--dim)] disabled:opacity-50 sm:px-3"
+              >
+                {syncStatus === "running" ? (
+                  <Loader2 size={14} className="animate-spin" aria-hidden />
+                ) : (
+                  <RefreshCw size={14} aria-hidden />
+                )}
+                <span className="hidden sm:inline">Monstros</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Tipo de formação"
+            className="mt-2 grid grid-cols-2 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "defense"}
+              onClick={() => setTab("defense")}
+              className={`flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 font-display text-sm font-bold leading-tight tracking-wide sm:gap-2 sm:px-2 sm:text-base ${
+                tab === "defense"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "text-[var(--dim)]"
+              }`}
+            >
+              <Shield size={18} aria-hidden className="hidden shrink-0 sm:block" />
+              DEFESAS RECOMENDADAS
+              <span className="shrink-0 rounded-full bg-black/20 px-1.5 text-xs">{defenses.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "counter"}
+              onClick={() => setTab("counter")}
+              className={`flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 font-display text-sm font-bold leading-tight tracking-wide sm:gap-2 sm:px-2 sm:text-base ${
+                tab === "counter"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "text-[var(--dim)]"
+              }`}
+            >
+              <Swords size={18} aria-hidden className="hidden shrink-0 sm:block" />
+              COUNTERS
+              <span className="shrink-0 rounded-full bg-black/20 px-1.5 text-xs">{counters.length}</span>
+            </button>
+          </div>
+
+          <div className="relative mt-3">
+            <Search
+              size={18}
+              aria-hidden
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]"
+            />
+            <input
+              aria-label="Buscar por monstro"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar por monstro…"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+            />
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto min-h-0 w-full max-w-5xl flex-1 overflow-y-auto px-4 pb-6 pt-4">
+        {(syncStatus === "running" || syncStatus === "error") && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm"
+          >
+            {syncStatus === "running" ? (
+              <Loader2 size={16} className="shrink-0 animate-spin text-[var(--accent)]" aria-hidden />
+            ) : (
+              <RefreshCw size={16} className="shrink-0 text-[var(--danger)]" aria-hidden />
+            )}
+            <span className="flex-1">
+              {syncMessage ||
+                (data
+                  ? `Sincronizando monstros do swgt.io… ${data.catalog.iconsReady} de ${data.catalog.total} miniaturas`
+                  : "Sincronizando monstros do swgt.io…")}
+            </span>
+            {syncStatus === "error" && (
+              <button
+                type="button"
+                onClick={() => void runSync(true)}
+                className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 font-display font-bold text-[var(--on-accent)]"
+              >
+                Tentar de novo
+              </button>
+            )}
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--accent)] bg-[var(--surface)] px-3 py-2.5 text-sm font-medium"
+          >
+            <Check size={16} className="shrink-0 text-[var(--accent)]" aria-hidden />
+            <span className="flex-1">{notice}</span>
+            <button
+              type="button"
+              aria-label="Fechar aviso"
+              onClick={() => setNotice("")}
+              className="shrink-0 rounded-lg px-2 text-[var(--dim)]"
+            >
+              <X size={16} aria-hidden />
+            </button>
+          </div>
+        )}
+
+        {data && data.storage.readOnly && (
+          <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--accent)]/60 bg-[var(--surface)] px-3 py-2.5 text-sm">
+            <span className="flex-1">
+              {data.storage.message ||
+                "Modo somente leitura: cole seu token do GitHub para salvar jogadores, formações e prints no repositório."}
+            </span>
+            <button type="button" onClick={() => setShowSettings(true)} className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 font-display font-bold text-[var(--on-accent)]">
+              Configurar
+            </button>
+          </div>
+        )}
+
+        {data && !activePlayer && (
+          <section className="mb-4 rounded-3xl border border-[var(--accent)]/60 bg-[var(--surface)] p-4">
+            <h2 className="flex items-center gap-2 font-display text-lg font-bold">
+              <Users size={20} className="text-[var(--accent)]" aria-hidden />
+              {players.length === 0 ? "Crie seu jogador" : "Quem está jogando?"}
+            </h2>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              As formações são compartilhadas, mas o conjunto de runas é de cada
+              jogador — e um counter pode usar runas diferentes contra defesas
+              diferentes.
+              {players.length === 0 && legacyPrintCount > 0
+                ? ` Os ${legacyPrintCount} prints antigos passam para o primeiro jogador criado.`
+                : ""}
+            </p>
+            {players.length > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {players.map((player) => (
+                  <button
+                    key={player.id}
+                    type="button"
+                    aria-label={`Jogar como ${player.name}`}
+                    onClick={() => selectPlayer(player.id)}
+                    className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface2)] py-1 pl-1 pr-3 text-sm font-bold"
+                  >
+                    <PlayerAvatar player={player} sizeClass="h-6 w-6 text-[11px]" />
+                    {player.name}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setSheet({ type: "players" })}
+                  className="flex items-center gap-1 rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-bold text-[var(--on-accent)]"
+                >
+                  <UserPlus size={15} aria-hidden /> Novo jogador
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSheet({ type: "players" })}
+                className="mt-3 flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display font-bold text-[var(--on-accent)]"
+              >
+                <UserPlus size={17} aria-hidden /> Criar jogador
+              </button>
+            )}
+          </section>
+        )}
+
+        {data && activePlayer && (
+          <div className="mb-4 flex items-center gap-2 text-sm text-[var(--dim)]">
+            <PlayerAvatar player={activePlayer} sizeClass="h-6 w-6 text-[11px]" />
+            <span className="min-w-0 flex-1">
+              Conjuntos de runas de{" "}
+              <strong className="text-[var(--text)]">{activePlayer.name}</strong>
+              {tab === "counter" && filterDefense
+                ? " contra a defesa filtrada (específico substitui o geral)"
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSheet({ type: "players" })}
+              className="shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-[var(--accent-strong)]"
+            >
+              Trocar
+            </button>
+          </div>
+        )}
+
+        {state.isPending && (
+          <p className="py-16 text-center text-[var(--dim)]">Carregando formações…</p>
+        )}
+        {state.error && (
+          <div className="py-16 text-center">
+            <p className="text-[var(--danger)]">Não consegui carregar suas formações.</p>
+            <button
+              type="button"
+              onClick={() => void state.refetch()}
+              className="mt-3 rounded-xl bg-[var(--accent)] px-4 py-2 font-display font-bold text-[var(--on-accent)]"
+            >
+              Tentar de novo
+            </button>
+          </div>
+        )}
+
+        {data && tab === "defense" && (
+          <>
+            {visibleDefenses.length === 0 ? (
+              <EmptyState
+                title={defenses.length === 0 ? "Nenhuma defesa cadastrada ainda" : "Nada encontrado"}
+                body={
+                  defenses.length === 0
+                    ? "Cadastre sua primeira defesa recomendada selecionando manualmente os 3 monstros."
+                    : "Nenhuma defesa com esse monstro. Limpe a busca para ver todas."
+                }
+              />
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {visibleDefenses.map((f) => (
+                  <FormationCard
+                    key={f.id}
+                    formation={f}
+                    monstersById={monstersById}
+                    formations={data.formations}
+                    activePlayer={activePlayer}
+                    playersById={playersById}
+                    contextDefenseId={null}
+                    onMonster={setDetailMonsterId}
+                    onPrints={(position) => openPrints(f, position)}
+                    onEdit={() => setSheet({ type: "form", kind: "defense", editing: f })}
+                    onDelete={() => setConfirmDelete(f)}
+                    onViewPrint={(url) => setViewer({ url, title: formationTitle(f) })}
+                    onShowCounters={() => {
+                      setTargetFilter(f.id);
+                      setTab("counter");
+                    }}
+                    onAddCounter={() =>
+                      setSheet({ type: "form", kind: "counter", presetTargets: [f.id] })
+                    }
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {data && tab === "counter" && (
+          <>
+            {filterDefense && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm">
+                <Target size={16} className="shrink-0 text-[var(--accent)]" aria-hidden />
+                <span className="flex-1">
+                  Counters contra: <strong>{formationTitle(filterDefense)}</strong>
+                </span>
+                <button
+                  type="button"
+                  aria-label="Limpar filtro de defesa alvo"
+                  onClick={() => setTargetFilter(null)}
+                  className="shrink-0 rounded-lg px-2 text-[var(--dim)]"
+                >
+                  <X size={16} aria-hidden />
+                </button>
+              </div>
+            )}
+            {visibleCounters.length === 0 ? (
+              <EmptyState
+                title={counters.length === 0 ? "Nenhum counter cadastrado ainda" : "Nada encontrado"}
+                body={
+                  counters.length === 0
+                    ? "Cadastre um counter e ligue ele a uma ou mais defesas alvo. O mesmo counter pode servir contra várias defesas."
+                    : "Nenhum counter bate com a busca ou o filtro atual."
+                }
+              />
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {visibleCounters.map((f) => (
+                  <FormationCard
+                    key={f.id}
+                    formation={f}
+                    monstersById={monstersById}
+                    formations={data.formations}
+                    activePlayer={activePlayer}
+                    playersById={playersById}
+                    contextDefenseId={
+                      targetFilter !== null && f.targetIds.includes(targetFilter)
+                        ? targetFilter
+                        : null
+                    }
+                    onMonster={setDetailMonsterId}
+                    onPrints={(position) => openPrints(f, position)}
+                    onEdit={() => setSheet({ type: "form", kind: "counter", editing: f })}
+                    onDelete={() => setConfirmDelete(f)}
+                    onViewPrint={(url) => setViewer({ url, title: formationTitle(f) })}
+                    onManageTargets={() => setSheet({ type: "targets", counterId: f.id })}
+                    onFilterTarget={(defenseId) => setTargetFilter(defenseId)}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      <div className="z-30 shrink-0 pb-safe pt-2">
+        <div className="mx-auto max-w-5xl px-4">
+          <button
+            type="button"
+            onClick={() => setSheet({ type: "form", kind: tab })}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] py-3.5 font-display text-lg font-bold tracking-wide text-[var(--on-accent)] shadow-lg"
+          >
+            <Plus size={20} aria-hidden />
+            {tab === "defense" ? "CADASTRAR NOVA DEFESA" : "CADASTRAR NOVO COUNTER"}
+          </button>
+        </div>
+      </div>
+
+      {sheet?.type === "form" && data && (
+        <FormationForm
+          kind={sheet.kind}
+          editing={sheet.editing}
+          presetTargets={sheet.presetTargets ?? []}
+          monsters={data.monsters}
+          defenses={defenses}
+          monstersById={monstersById}
+          activePlayer={activePlayer}
+          onClose={() => setSheet(null)}
+          onMonsterDetail={setDetailMonsterId}
+          onSaved={(duplicate) => {
+            setSheet(null);
+            setTab(sheet.kind);
+            setNotice(
+              duplicate
+                ? "Essa formação já estava cadastrada (a ordem do 2º e 3º monstro não diferencia) — mantive o registro existente."
+                : sheet.editing
+                  ? "Formação atualizada."
+                  : sheet.kind === "defense"
+                    ? "Defesa cadastrada."
+                    : "Counter cadastrado.",
+            );
+          }}
+        />
+      )}
+
+      {sheet?.type === "prints" && data && activePlayer && (
+        <PrintsSheet
+          formation={data.formations.find((f) => f.id === sheet.formationId)}
+          formations={data.formations}
+          initialPosition={sheet.position}
+          initialContext={sheet.initialContext}
+          activePlayer={activePlayer}
+          monstersById={monstersById}
+          onClose={() => setSheet(null)}
+          onSwitchPlayer={() => setSheet({ type: "players" })}
+          onView={(url, title) => setViewer({ url, title })}
+        />
+      )}
+
+      {sheet?.type === "players" && data && (
+        <PlayersSheet
+          players={players}
+          activePlayerId={activePlayerId}
+          legacyPrintCount={legacyPrintCount}
+          onSelect={(playerId) => {
+            selectPlayer(playerId);
+            setSheet(null);
+            const player = playersById.get(playerId);
+            if (player) setNotice(`Jogando como ${player.name} — as runas mostradas são as dele.`);
+          }}
+          onCreated={(playerId, name, claimedPrints) => {
+            selectPlayer(playerId);
+            setSheet(null);
+            setNotice(
+              claimedPrints > 0
+                ? `Jogador ${name} criado e selecionado; ${claimedPrints} prints antigos passaram para ele.`
+                : `Jogador ${name} criado e selecionado.`,
+            );
+          }}
+          onDeleted={(playerId, name) => {
+            if (activePlayerId === playerId) selectPlayer(null);
+            setNotice(`Jogador ${name} excluído, com os prints de runas dele.`);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      )}
+
+      {sheet?.type === "targets" && data && (
+        <TargetsSheet
+          counter={data.formations.find((f) => f.id === sheet.counterId)}
+          defenses={defenses}
+          monstersById={monstersById}
+          onClose={() => setSheet(null)}
+          onSaved={() => {
+            setSheet(null);
+            setNotice("Defesas alvo atualizadas.");
+          }}
+        />
+      )}
+
+      {detailMonsterId !== null && monstersById.get(detailMonsterId) && (
+        <MonsterDetail
+          monster={monstersById.get(detailMonsterId) as Monster}
+          onClose={() => setDetailMonsterId(null)}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsSheet
+          onClose={() => setShowSettings(false)}
+          onSaved={() => void queryClient.invalidateQueries({ queryKey: ["state"] })}
+        />
+      )}
+
+      {viewer && (
+        <div className="fixed inset-0 z-[70] flex flex-col bg-black/95 pt-safe">
+          <div className="flex items-center justify-between gap-2 px-4 py-3">
+            <p className="truncate font-display font-bold text-white">{viewer.title}</p>
+            <button
+              type="button"
+              aria-label="Fechar imagem"
+              onClick={() => setViewer(null)}
+              className="rounded-full bg-white/10 p-2 text-white"
+            >
+              <X size={20} aria-hidden />
+            </button>
+          </div>
+          <div className="flex flex-1 items-center justify-center overflow-auto px-2 pb-safe">
+            <img src={viewer.url} alt={viewer.title} className="max-h-full max-w-full object-contain" />
+          </div>
+        </div>
+      )}
+
+      {confirmDelete && (
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 sm:items-center" role="dialog" aria-modal="true" aria-label="Confirmar exclusão">
+          <div className="w-full max-w-md rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl">
+            <h2 className="font-display text-xl font-bold">
+              Excluir {confirmDelete.kind === "defense" ? "esta defesa" : "este counter"}?
+            </h2>
+            <p className="mt-2 text-sm text-[var(--dim)]">
+              {formationTitle(confirmDelete)} — os prints de runas e artefatos dela, de
+              todos os jogadores, também serão apagados.
+              {confirmDelete.kind === "defense" && confirmDelete.counterIds.length > 0
+                ? ` ${confirmDelete.counterIds.length} counter(s) ligado(s) a ela perderão esse alvo, junto com as runas específicas contra ela.`
+                : ""}
+            </p>
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="rounded-xl border border-[var(--border)] py-3 font-display font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => deleteMutation.mutate(confirmDelete.id)}
+                disabled={deleteMutation.isPending}
+                className="rounded-xl bg-[var(--danger)] py-3 font-display font-bold text-white disabled:opacity-50"
+              >
+                {deleteMutation.isPending ? "Excluindo…" : "Excluir"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmptyState({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface)] px-5 py-12 text-center">
+      <Shield size={36} className="mx-auto text-[var(--dim)]" aria-hidden />
+      <h2 className="mt-3 font-display text-xl font-bold">{title}</h2>
+      <p className="mx-auto mt-1 max-w-sm text-sm text-[var(--dim)]">{body}</p>
+    </div>
+  );
+}
+
+function FormationCard({
+  formation,
+  monstersById,
+  formations,
+  activePlayer,
+  playersById,
+  contextDefenseId,
+  onMonster,
+  onPrints,
+  onEdit,
+  onDelete,
+  onViewPrint,
+  onShowCounters,
+  onAddCounter,
+  onManageTargets,
+  onFilterTarget,
+}: {
+  formation: Formation;
+  monstersById: Map<number, Monster>;
+  formations: Formation[];
+  activePlayer: Player | null;
+  playersById: Map<number, Player>;
+  /** Defesa alvo do filtro atual (só counters): contagens do conjunto contra ela. */
+  contextDefenseId: number | null;
+  onMonster: (id: number) => void;
+  onPrints: (position: number) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onViewPrint: (url: string) => void;
+  onShowCounters?: () => void;
+  onAddCounter?: () => void;
+  onManageTargets?: () => void;
+  onFilterTarget?: (defenseId: number) => void;
+}) {
+  const targets = formation.targetIds
+    .map((id) => formations.find((f) => f.id === id))
+    .filter((f): f is Formation => Boolean(f));
+  const creator =
+    formation.createdByPlayerId !== null
+      ? playersById.get(formation.createdByPlayerId)
+      : undefined;
+  const ownPrints = activePlayer
+    ? formation.prints.filter((pr) => pr.playerId === activePlayer.id)
+    : [];
+  const hasVariants = ownPrints.some((pr) => pr.contextDefenseId !== null);
+  const specificCount =
+    contextDefenseId !== null
+      ? ownPrints.filter((pr) => pr.contextDefenseId === contextDefenseId).length
+      : 0;
+  const runeNote = activePlayer
+    ? effectiveRuneNote(formation, activePlayer.id, contextDefenseId)
+    : "";
+
+  return (
+    <article className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-sm">
+      <div className="grid grid-cols-3 gap-2">
+        {formation.monsterIds.map((monsterId, position) => {
+          const monster = monstersById.get(monsterId);
+          const printCount = activePlayer
+            ? printCountFor(formation, activePlayer.id, position, contextDefenseId)
+            : 0;
+          if (!monster) {
+            return (
+              <div key={position} className="rounded-2xl bg-[var(--surface2)] p-2 text-center text-xs text-[var(--dim)]">
+                Monstro #{monsterId}
+              </div>
+            );
+          }
+          const el = elementInfo(monster.element);
+          const isLeader = position === 0;
+          return (
+            <div
+              key={position}
+              className={`relative rounded-2xl p-2 text-center ${
+                isLeader
+                  ? "bg-[var(--surface2)] shadow-[inset_0_0_0_2px_var(--accent)]"
+                  : "bg-[var(--surface2)]/60"
+              }`}
+            >
+              {isLeader && (
+                <span className="absolute -top-2 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 font-display text-[11px] font-bold tracking-wider text-[var(--on-accent)]">
+                  <Crown size={11} aria-hidden /> LÍDER
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label={`Ver habilidades de ${monster.name}`}
+                onClick={() => onMonster(monster.id)}
+                className="mt-1 flex w-full flex-col items-center gap-1"
+              >
+                <MonsterIcon monster={monster} sizeClass="h-[4.5rem] w-[4.5rem] sm:h-20 sm:w-20" />
+                <span className="w-full truncate font-display text-base font-bold leading-tight">
+                  {monster.name}
+                </span>
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: el.color }}>
+                  {el.label}
+                  <Stars count={monster.stars} />
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={
+                  activePlayer
+                    ? `Prints de runas e artefatos de ${monster.name} no conjunto de ${activePlayer.name} (${printCount} de 8)`
+                    : `Prints de runas e artefatos de ${monster.name} — selecione um jogador primeiro`
+                }
+                onClick={() => onPrints(position)}
+                className={`mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg px-1 py-1 text-[11px] font-semibold ${
+                  printCount > 0
+                    ? "bg-[var(--accent)]/20 text-[var(--accent-strong)]"
+                    : "text-[var(--dim)]"
+                }`}
+              >
+                <ImagePlus size={12} aria-hidden />
+                {activePlayer ? `Runas ${printCount}/8` : "Runas"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {formation.kind === "counter" && (
+        <div className="mt-3">
+          <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
+            <Target size={12} aria-hidden /> Contra
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {targets.length === 0 && (
+              <span className="text-sm text-[var(--danger)]">Sem defesa alvo — ligue a uma defesa.</span>
+            )}
+            {targets.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-label={`Filtrar counters contra ${t.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(", ")}`}
+                onClick={() => onFilterTarget?.(t.id)}
+                className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface2)] py-1 pl-1 pr-2.5 text-xs font-semibold"
+              >
+                <span className="flex -space-x-1.5">
+                  {t.monsterIds.map((id) => {
+                    const m = monstersById.get(id);
+                    return m ? (
+                      <MonsterIcon key={id} monster={m} sizeClass="h-6 w-6 rounded-md" />
+                    ) : null;
+                  })}
+                </span>
+                {t.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ")}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {formation.notes && (
+        <p className="mt-3 whitespace-pre-wrap rounded-xl bg-[var(--surface2)]/70 px-3 py-2 text-sm">
+          {formation.notes}
+        </p>
+      )}
+
+      {activePlayer && formation.kind === "counter" && contextDefenseId === null && hasVariants && (
+        <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-strong)]">
+          <Layers size={13} aria-hidden />
+          As runas de {activePlayer.name} variam por defesa alvo — filtre por uma
+          defesa ou abra “Runas” para ver cada conjunto.
+        </p>
+      )}
+      {activePlayer && specificCount > 0 && (
+        <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-strong)]">
+          <Layers size={13} aria-hidden />
+          {specificCount} print{specificCount === 1 ? "" : "s"} específico
+          {specificCount === 1 ? "" : "s"} de {activePlayer.name} contra esta defesa
+          (o resto usa o conjunto geral).
+        </p>
+      )}
+      {activePlayer && runeNote && (
+        <p className="mt-2 flex items-start gap-1.5 text-sm text-[var(--dim)]">
+          <PlayerAvatar player={activePlayer} sizeClass="mt-0.5 h-5 w-5 text-[10px]" />
+          <span className="min-w-0 whitespace-pre-wrap">
+            <strong className="text-[var(--text)]">{activePlayer.name}:</strong> {runeNote}
+          </span>
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--border)] pt-3">
+        {formation.kind === "defense" && (
+          <>
+            <button
+              type="button"
+              onClick={onShowCounters}
+              className="flex items-center gap-1.5 rounded-lg bg-[var(--surface2)] px-2.5 py-2 text-xs font-bold"
+            >
+              <Swords size={14} aria-hidden />
+              {formation.counterIds.length} counter{formation.counterIds.length === 1 ? "" : "s"}
+            </button>
+            <button
+              type="button"
+              onClick={onAddCounter}
+              className="flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-2 text-xs font-bold text-[var(--on-accent)]"
+            >
+              <Plus size={14} aria-hidden /> Counter
+            </button>
+          </>
+        )}
+        {formation.kind === "counter" && (
+          <button
+            type="button"
+            onClick={onManageTargets}
+            className="flex items-center gap-1.5 rounded-lg bg-[var(--surface2)] px-2.5 py-2 text-xs font-bold"
+          >
+            <Target size={14} aria-hidden /> Defesas alvo
+          </button>
+        )}
+        {formation.sourcePrintUrl && (
+          <button
+            type="button"
+            aria-label="Ver print de referência da formação"
+            onClick={() => onViewPrint(formation.sourcePrintUrl as string)}
+            className="flex items-center gap-1.5 rounded-lg bg-[var(--surface2)] px-2.5 py-2 text-xs font-bold"
+          >
+            <Eye size={14} aria-hidden /> Print
+          </button>
+        )}
+        <span className="flex-1" />
+        {creator && (
+          <span className="flex items-center gap-1 text-[11px] font-semibold text-[var(--dim)]">
+            <PlayerAvatar player={creator} sizeClass="h-5 w-5 text-[10px]" />
+            por {creator.name}
+          </span>
+        )}
+        <button
+          type="button"
+          aria-label="Editar formação"
+          onClick={onEdit}
+          className="flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-bold text-[var(--dim)]"
+        >
+          <Pencil size={14} aria-hidden /> Editar
+        </button>
+        <button
+          type="button"
+          aria-label="Excluir formação"
+          onClick={onDelete}
+          className="flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-bold text-[var(--danger)]"
+        >
+          <Trash2 size={14} aria-hidden /> Excluir
+        </button>
+      </div>
+    </article>
+  );
+}
+
+function SheetShell({
+  title,
+  onClose,
+  children,
+  zIndex = 40,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  zIndex?: number;
+}) {
+  return (
+    <div
+      className="fixed inset-0 flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+      style={{ zIndex }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-3xl bg-[var(--surface)] pb-safe shadow-xl sm:rounded-3xl">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+          <h2 className="font-display text-xl font-bold tracking-wide">{title}</h2>
+          <button
+            type="button"
+            aria-label="Fechar"
+            onClick={onClose}
+            className="rounded-full bg-[var(--surface2)] p-2"
+          >
+            <X size={18} aria-hidden />
+          </button>
+        </div>
+        <div className="overflow-y-auto px-4 py-4">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function SlotPickerBox({
+  monster,
+  isLeader,
+  onClick,
+  label,
+}: {
+  monster: Monster | null;
+  isLeader: boolean;
+  onClick: () => void;
+  label: string;
+}) {
+  return (
+    <div className="text-center">
+      <button
+        type="button"
+        aria-label={label}
+        onClick={onClick}
+        className={`relative flex w-full flex-col items-center gap-1 rounded-2xl p-2 ${
+          isLeader
+            ? "bg-[var(--surface2)] shadow-[inset_0_0_0_2px_var(--accent)]"
+            : "bg-[var(--surface2)]/60"
+        } ${monster ? "" : "border-2 border-dashed border-[var(--border)]"}`}
+      >
+        {isLeader && (
+          <span className="absolute -top-2 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 font-display text-[11px] font-bold tracking-wider text-[var(--on-accent)]">
+            <Crown size={11} aria-hidden /> LÍDER
+          </span>
+        )}
+        {monster ? (
+          <>
+            <MonsterIcon monster={monster} sizeClass="mt-1 h-[4.5rem] w-[4.5rem]" />
+            <span className="w-full truncate font-display text-base font-bold leading-tight">
+              {monster.name}
+            </span>
+            <span
+              className="flex items-center gap-1.5 text-[11px] font-semibold"
+              style={{ color: elementInfo(monster.element).color }}
+            >
+              {elementInfo(monster.element).label}
+              <Stars count={monster.stars} />
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="mt-3 flex h-[4.5rem] w-[4.5rem] items-center justify-center rounded-xl bg-[var(--bg)] text-[var(--dim)]">
+              <Plus size={28} aria-hidden />
+            </span>
+            <span className="font-display text-base font-bold text-[var(--dim)]">Escolher</span>
+            <span className="text-[11px] text-[var(--dim)]">toque para buscar</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
+
+function MonsterPicker({
+  monsters,
+  excludedIds,
+  onPick,
+  onClose,
+  onMonsterDetail,
+}: {
+  monsters: Monster[];
+  excludedIds: number[];
+  onPick: (monster: Monster) => void;
+  onClose: () => void;
+  onMonsterDetail: (id: number) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [element, setElement] = useState<string>("all");
+  const q = normalize(search);
+  const filtered = monsters.filter(
+    (m) =>
+      (element === "all" || m.element === element) &&
+      (!q || normalize(`${m.name} ${m.family}`).includes(q)),
+  );
+  const shown = filtered.slice(0, 300);
+
+  return (
+    <SheetShell title="ESCOLHER MONSTRO" onClose={onClose} zIndex={50}>
+      <div className="relative">
+        <Search
+          size={18}
+          aria-hidden
+          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]"
+        />
+        <input
+          aria-label="Buscar monstro pelo nome"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Nome do monstro ou família…"
+          autoFocus
+          className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+        />
+      </div>
+      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar por elemento">
+        <button
+          type="button"
+          aria-pressed={element === "all"}
+          onClick={() => setElement("all")}
+          className={`rounded-full px-3 py-1.5 font-display text-sm font-bold ${
+            element === "all"
+              ? "bg-[var(--accent)] text-[var(--on-accent)]"
+              : "bg-[var(--surface2)] text-[var(--dim)]"
+          }`}
+        >
+          Todos
+        </button>
+        {ELEMENTS.map((el) => (
+          <button
+            key={el.key}
+            type="button"
+            aria-pressed={element === el.key}
+            onClick={() => setElement(el.key)}
+            className="rounded-full px-3 py-1.5 font-display text-sm font-bold"
+            style={
+              element === el.key
+                ? { background: el.color, color: "#101828" }
+                : { background: `${el.color}26`, color: el.color }
+            }
+          >
+            {el.label}
+          </button>
+        ))}
+      </div>
+
+      {monsters.length === 0 ? (
+        <p className="py-10 text-center text-sm text-[var(--dim)]">
+          Catálogo de monstros ainda sincronizando com o swgt.io… feche e aguarde alguns segundos.
+        </p>
+      ) : filtered.length === 0 ? (
+        <p className="py-10 text-center text-sm text-[var(--dim)]">
+          Nenhum monstro com esse nome{element !== "all" ? " nesse elemento" : ""}.
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6">
+            {shown.map((m) => {
+              const excluded = excludedIds.includes(m.id);
+              return (
+                <div key={m.id} className={`relative ${excluded ? "opacity-35" : ""}`}>
+                  <button
+                    type="button"
+                    disabled={excluded}
+                    aria-label={`Escolher ${m.name} (${elementInfo(m.element).label})`}
+                    onClick={() => onPick(m)}
+                    className="flex w-full flex-col items-center gap-1 rounded-2xl bg-[var(--surface2)]/70 p-1.5"
+                  >
+                    <MonsterIcon monster={m} sizeClass="h-14 w-14" />
+                    <span className="w-full truncate text-center font-display text-[13px] font-bold leading-tight">
+                      {m.name}
+                    </span>
+                    <Stars count={m.stars} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Habilidades de ${m.name}`}
+                    onClick={() => onMonsterDetail(m.id)}
+                    className="absolute right-0.5 top-0.5 rounded-full bg-black/45 p-1 text-white"
+                  >
+                    <Info size={12} aria-hidden />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {filtered.length > shown.length && (
+            <p className="mt-3 text-center text-xs text-[var(--dim)]">
+              Mostrando {shown.length} de {filtered.length} — refine a busca ou filtre por elemento.
+            </p>
+          )}
+        </>
+      )}
+    </SheetShell>
+  );
+}
+
+function FormationForm({
+  kind,
+  editing,
+  presetTargets,
+  monsters,
+  defenses,
+  monstersById,
+  activePlayer,
+  onClose,
+  onMonsterDetail,
+  onSaved,
+}: {
+  kind: Kind;
+  editing?: Formation;
+  presetTargets: number[];
+  monsters: Monster[];
+  defenses: Formation[];
+  monstersById: Map<number, Monster>;
+  activePlayer: Player | null;
+  onClose: () => void;
+  onMonsterDetail: (id: number) => void;
+  onSaved: (duplicate: boolean) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [slots, setSlots] = useState<(number | null)[]>(
+    editing ? [...editing.monsterIds] : [null, null, null],
+  );
+  const [cropPreviews, setCropPreviews] = useState<string[]>(["", "", ""]);
+  const [notes, setNotes] = useState(editing?.notes ?? "");
+  const [selectedTargets, setSelectedTargets] = useState<number[]>(presetTargets);
+  const [showNewTarget, setShowNewTarget] = useState(false);
+  const [targetSlots, setTargetSlots] = useState<(number | null)[]>([null, null, null]);
+  const [picker, setPicker] = useState<{ scope: "main" | "target"; position: number } | null>(null);
+  const [printImage, setPrintImage] = useState<CompressedImage | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const title = editing
+    ? kind === "defense"
+      ? "EDITAR DEFESA"
+      : "EDITAR COUNTER"
+    : kind === "defense"
+      ? "CADASTRAR NOVA DEFESA"
+      : "CADASTRAR NOVO COUNTER";
+
+  const attachPrint = async (file: File) => {
+    setError("");
+    setAttaching(true);
+    try {
+      const image = await compressImage(file, 1280, 0.86);
+      setPrintImage(image);
+      const crops = await cropIcons(file, vsIconBoxes(kind));
+      setCropPreviews(crops ? crops.map((c) => c.previewUrl) : ["", "", ""]);
+    } catch {
+      setError("Não consegui abrir esse print. Tente outra imagem ou selecione os monstros sem print de referência.");
+      setPrintImage(null);
+      setCropPreviews(["", "", ""]);
+    } finally {
+      setAttaching(false);
+    }
+  };
+
+  const save = async () => {
+    setError("");
+    if (slots.some((s) => s === null)) {
+      setError("Escolha os 3 monstros nas caixinhas (o da esquerda é o líder).");
+      return;
+    }
+    const monsterIds = slots as number[];
+    setSaving(true);
+    try {
+      if (editing) {
+        await api.updateFormation({ id: editing.id, monsterIds, notes });
+        await queryClient.invalidateQueries({ queryKey: ["state"] });
+        onSaved(false);
+        return;
+      }
+      let targets = [...selectedTargets];
+      if (kind === "counter" && showNewTarget) {
+        if (targetSlots.some((s) => s === null)) {
+          setError("Complete os 3 monstros da nova defesa alvo ou desmarque essa opção.");
+          setSaving(false);
+          return;
+        }
+        const created = await api.createFormation({
+          kind: "defense",
+          monsterIds: targetSlots as number[],
+          notes: "",
+          targetDefenseIds: [],
+          createdByPlayerId: activePlayer?.id ?? null,
+        });
+        if (!targets.includes(created.id)) targets.push(created.id);
+      }
+      if (kind === "counter" && targets.length === 0) {
+        setError("Ligue o counter a pelo menos uma defesa alvo.");
+        setSaving(false);
+        return;
+      }
+      const result = await api.createFormation({
+        kind,
+        monsterIds,
+        notes,
+        targetDefenseIds: kind === "counter" ? targets : [],
+        createdByPlayerId: activePlayer?.id ?? null,
+        sourcePrint: printImage
+          ? { dataBase64: printImage.dataBase64, mimeType: printImage.mimeType }
+          : undefined,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      onSaved(result.duplicate);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui salvar. Tente de novo.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const pickerExcluded =
+    picker?.scope === "main"
+      ? slots.filter((s, i): s is number => s !== null && i !== picker.position)
+      : targetSlots.filter((s, i): s is number => s !== null && i !== picker?.position);
+
+  return (
+    <SheetShell title={title} onClose={onClose}>
+      {!editing && (
+        <div className="mb-3">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            aria-label="Anexar print de referência da formação"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void attachPrint(file);
+              e.target.value = "";
+            }}
+          />
+          {printImage ? (
+            <div className="flex items-center gap-3 rounded-2xl bg-[var(--surface2)]/70 p-2">
+              <img src={printImage.previewUrl} alt="Print de referência da formação" className="h-14 w-20 rounded-lg object-cover" />
+              <p className="flex-1 text-xs text-[var(--dim)]">
+                {kind === "counter"
+                  ? "Print de referência anexado. Selecione abaixo os 3 monstros à esquerda do VS; os recortes ampliados ajudam a conferir. O print fica guardado junto da formação."
+                  : "Print de referência anexado. Selecione abaixo os 3 monstros à direita do VS; os recortes ampliados ajudam a conferir. O print fica guardado junto da formação."}
+              </p>
+              <button
+                type="button"
+                aria-label="Remover print de referência"
+                onClick={() => { setPrintImage(null); setCropPreviews(["", "", ""]); }}
+                className="rounded-lg p-2 text-[var(--dim)]"
+              >
+                <X size={16} aria-hidden />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={attaching}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)]/60 px-4 py-3 text-center disabled:opacity-60"
+            >
+              {attaching ? (
+                <Loader2 size={18} className="animate-spin text-[var(--accent)]" aria-hidden />
+              ) : (
+                <Camera size={18} className="text-[var(--accent)]" aria-hidden />
+              )}
+              <span className="text-sm">
+                <strong className="font-display">Anexar print de referência (opcional)</strong>
+                <span className="block text-xs text-[var(--dim)]">
+                  {kind === "counter"
+                    ? "Print da tela Teste/VS: mostro ampliados os 3 monstros à esquerda do VS para você selecionar manualmente no catálogo."
+                    : "Print da tela Teste/VS: mostro ampliados os 3 monstros à direita do VS para você selecionar manualmente no catálogo."}
+                </span>
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+      <p className="text-sm text-[var(--dim)]">
+        Selecione manualmente os 3 monstros {kind === "counter" ? "do ataque" : "da defesa"} no
+        catálogo do swgt.io — o da esquerda é o líder.
+      </p>
+      {cropPreviews.some(Boolean) && (
+        <div className="mt-3 grid grid-cols-3 gap-2" aria-label="Recortes do print de referência">
+          {cropPreviews.map((preview, position) => (
+            <figure key={position} className="flex flex-col items-center gap-1">
+              {preview ? (
+                <img
+                  src={preview}
+                  alt={`Recorte do print — ${position === 0 ? "líder" : `${position + 1}º monstro`}`}
+                  className="h-20 w-20 rounded-2xl object-cover"
+                />
+              ) : (
+                <span className="h-20 w-20 rounded-2xl bg-[var(--surface2)]" />
+              )}
+              <figcaption className="text-[11px] font-semibold text-[var(--dim)]">
+                {position === 0 ? "Líder no print" : `${position + 1}º no print`}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      <div className="grid grid-cols-3 gap-2 pt-2">
+        {slots.map((monsterId, position) => (
+          <SlotPickerBox
+            key={position}
+            monster={monsterId ? monstersById.get(monsterId) ?? null : null}
+            isLeader={position === 0}
+            label={
+              position === 0
+                ? "Escolher monstro líder (esquerda)"
+                : `Escolher ${position + 1}º monstro`
+            }
+            onClick={() => setPicker({ scope: "main", position })}
+          />
+        ))}
+      </div>
+      <p className="mt-2 text-center text-xs text-[var(--dim)]">
+        Confira os 3 monstros antes de salvar. Só a posição do líder (esquerda)
+        importa — trocar o 2º e o 3º de lugar é a mesma formação.
+      </p>
+
+      {kind === "counter" && !editing && (
+        <section className="mt-5">
+          <h3 className="flex items-center gap-1.5 font-display text-lg font-bold">
+            <Target size={18} className="text-[var(--accent)]" aria-hidden />
+            Defesa(s) alvo
+          </h3>
+          <p className="text-xs text-[var(--dim)]">
+            Contra quais defesas esse counter funciona? Pode marcar mais de uma.
+          </p>
+          {defenses.length > 0 && (
+            <div className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+              {defenses.map((d) => {
+                const checked = selectedTargets.includes(d.id);
+                return (
+                  <label
+                    key={d.id}
+                    className={`flex cursor-pointer items-center gap-2 rounded-xl border px-2 py-1.5 ${
+                      checked
+                        ? "border-[var(--accent)] bg-[var(--accent)]/10"
+                        : "border-[var(--border)] bg-[var(--surface2)]/60"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      aria-label={`Defesa alvo ${d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(", ")}`}
+                      onChange={(e) =>
+                        setSelectedTargets((prev) =>
+                          e.target.checked ? [...prev, d.id] : prev.filter((x) => x !== d.id),
+                        )
+                      }
+                      className="h-5 w-5 shrink-0 accent-[var(--accent)]"
+                    />
+                    <span className="flex -space-x-1.5">
+                      {d.monsterIds.map((id) => {
+                        const m = monstersById.get(id);
+                        return m ? <MonsterIcon key={id} monster={m} sizeClass="h-9 w-9" /> : null;
+                      })}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-display font-bold">
+                      {d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ")}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={showNewTarget}
+              onChange={(e) => setShowNewTarget(e.target.checked)}
+              aria-label="Cadastrar uma nova defesa alvo"
+              className="h-5 w-5 accent-[var(--accent)]"
+            />
+            Cadastrar uma nova defesa alvo agora
+          </label>
+          {showNewTarget && (
+            <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface2)]/50 p-3">
+              <p className="mb-2 text-xs text-[var(--dim)]">
+                A defesa inimiga que esse counter enfrenta (líder à esquerda):
+              </p>
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                {targetSlots.map((monsterId, position) => (
+                  <SlotPickerBox
+                    key={position}
+                    monster={monsterId ? monstersById.get(monsterId) ?? null : null}
+                    isLeader={position === 0}
+                    label={
+                      position === 0
+                        ? "Escolher líder da defesa alvo"
+                        : `Escolher ${position + 1}º monstro da defesa alvo`
+                    }
+                    onClick={() => setPicker({ scope: "target", position })}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      <label className="mt-5 block">
+        <span className="font-display text-base font-bold">Observações (opcional)</span>
+        <textarea
+          aria-label="Observações da formação"
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+                    rows={2}
+          placeholder="Ex.: speed tune, ordem de ataque, sets de runa…"
+          className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+        />
+      </label>
+
+      {error && (
+        <p role="alert" className="mt-3 rounded-xl bg-[var(--danger)]/10 px-3 py-2 text-sm font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+
+      <button
+        type="button"
+        onClick={() => void save()}
+        disabled={saving || attaching}
+        className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] py-3.5 font-display text-lg font-bold text-[var(--on-accent)] disabled:opacity-50"
+      >
+        {saving && <Loader2 size={18} className="animate-spin" aria-hidden />}
+        {editing ? "SALVAR ALTERAÇÕES" : kind === "defense" ? "CADASTRAR DEFESA" : "CADASTRAR COUNTER"}
+      </button>
+      {!editing && (
+        <p className="mt-2 text-center text-xs text-[var(--dim)]">
+          {activePlayer
+            ? `Cadastrando como ${activePlayer.name}. `
+            : "Sem jogador selecionado, o cadastro fica sem autor. "}
+          Depois de cadastrar, toque em “Runas” em cada monstro para anexar os
+          prints do seu conjunto (6 runas + 2 artefatos, opcional)
+          {kind === "counter"
+            ? " — geral ou específico contra cada defesa alvo."
+            : "."}
+        </p>
+      )}
+
+      {picker && (
+        <MonsterPicker
+          monsters={monsters}
+          excludedIds={pickerExcluded}
+          onClose={() => setPicker(null)}
+          onMonsterDetail={onMonsterDetail}
+          onPick={(monster) => {
+            if (picker.scope === "main") {
+              setSlots((prev) => prev.map((s, i) => (i === picker.position ? monster.id : s)));
+            } else {
+              setTargetSlots((prev) => prev.map((s, i) => (i === picker.position ? monster.id : s)));
+            }
+            setPicker(null);
+          }}
+        />
+      )}
+    </SheetShell>
+  );
+}
+
+function PrintsSheet({
+  formation,
+  formations,
+  initialPosition,
+  initialContext,
+  activePlayer,
+  monstersById,
+  onClose,
+  onSwitchPlayer,
+  onView,
+}: {
+  formation: Formation | undefined;
+  formations: Formation[];
+  initialPosition: number;
+  initialContext: number | null;
+  activePlayer: Player;
+  monstersById: Map<number, Monster>;
+  onClose: () => void;
+  onSwitchPlayer: () => void;
+  onView: (url: string, title: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [position, setPosition] = useState(initialPosition);
+  const [context, setContext] = useState<number | null>(
+    initialContext !== null &&
+      formation?.kind === "counter" &&
+      formation.targetIds.includes(initialContext)
+      ? initialContext
+      : null,
+  );
+  const [busySlot, setBusySlot] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [noteDraft, setNoteDraft] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteSaved, setNoteSaved] = useState(false);
+  const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const exactNote = formation
+    ? exactRuneNote(formation, activePlayer.id, context)
+    : "";
+  const formationId = formation?.id;
+
+  useEffect(() => {
+    setNoteDraft(exactNote);
+    setNoteSaved(false);
+  }, [formationId, activePlayer.id, context, exactNote]);
+
+  if (!formation) {
+    return (
+      <SheetShell title="RUNAS E ARTEFATOS" onClose={onClose}>
+        <p className="py-8 text-center text-sm text-[var(--dim)]">Formação não encontrada.</p>
+      </SheetShell>
+    );
+  }
+
+  const targets = formation.targetIds
+    .map((id) => formations.find((f) => f.id === id))
+    .filter((f): f is Formation => Boolean(f));
+  const contextTarget =
+    context !== null ? targets.find((t) => t.id === context) : undefined;
+  const formationNames = (f: Formation) =>
+    f.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ");
+  const monsterId = formation.monsterIds[position];
+  const monster = monsterId ? monstersById.get(monsterId) : undefined;
+  const effective = effectivePrints(formation, activePlayer.id, context);
+  const generalNote = exactRuneNote(formation, activePlayer.id, null);
+
+  const upload = async (slot: PrintSlot, file: File) => {
+    setError("");
+    setBusySlot(slot);
+    try {
+      const image = await compressImage(file, 1200, 0.84);
+      await api.uploadPrint({
+        formationId: formation.id,
+        playerId: activePlayer.id,
+        contextDefenseId: context,
+        position,
+        slot,
+        image: { dataBase64: image.dataBase64, mimeType: image.mimeType },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui enviar o print.");
+    } finally {
+      setBusySlot(null);
+    }
+  };
+
+  const remove = async (slot: PrintSlot) => {
+    setError("");
+    setBusySlot(slot);
+    try {
+      await api.deletePrint({
+        formationId: formation.id,
+        playerId: activePlayer.id,
+        contextDefenseId: context,
+        position,
+        slot,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui remover o print.");
+    } finally {
+      setBusySlot(null);
+    }
+  };
+
+  const saveNote = async () => {
+    setError("");
+    setSavingNote(true);
+    try {
+      await api.setRuneNotes({
+        formationId: formation.id,
+        playerId: activePlayer.id,
+        contextDefenseId: context,
+        notes: noteDraft,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      setNoteSaved(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui salvar a anotação.");
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  return (
+    <SheetShell title="RUNAS E ARTEFATOS" onClose={onClose}>
+      <div className="flex items-center gap-2 rounded-2xl bg-[var(--surface2)]/70 px-3 py-2.5">
+        <PlayerAvatar player={activePlayer} />
+        <p className="min-w-0 flex-1 text-sm">
+          Conjunto de <strong>{activePlayer.name}</strong>
+          <span className="block text-xs text-[var(--dim)]">
+            {formation.kind === "defense"
+              ? "Suas runas nesta defesa. Cada jogador tem o próprio conjunto."
+              : context === null
+                ? "Conjunto geral do counter: vale contra todas as defesas alvo, salvo onde houver print específico."
+                : `Contra ${contextTarget ? formationNames(contextTarget) : "esta defesa"}: print específico substitui o geral só aqui; slot sem específico usa o geral.`}
+          </span>
+        </p>
+        <button
+          type="button"
+          onClick={onSwitchPlayer}
+          className="shrink-0 rounded-lg px-2 py-1 text-xs font-bold text-[var(--accent-strong)]"
+        >
+          Trocar jogador
+        </button>
+      </div>
+
+      {formation.kind === "counter" && (
+        <section className="mt-4">
+          <h3 className="flex items-center gap-1.5 font-display text-base font-bold">
+            <Layers size={16} className="text-[var(--accent)]" aria-hidden />
+            Contra qual defesa?
+          </h3>
+          <p className="text-xs text-[var(--dim)]">
+            Os mesmos monstros podem usar runas diferentes contra defesas
+            diferentes: escolha o conjunto geral ou o específico de cada alvo.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Contexto do conjunto de runas">
+            <button
+              type="button"
+              aria-pressed={context === null}
+              aria-label="Conjunto geral, contra todas as defesas"
+              onClick={() => setContext(null)}
+              className={`rounded-full px-3 py-2 font-display text-sm font-bold ${
+                context === null
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "bg-[var(--surface2)] text-[var(--dim)]"
+              }`}
+            >
+              Geral (base)
+            </button>
+            {targets.map((target) => {
+              const specific = formation.prints.filter(
+                (pr) =>
+                  pr.playerId === activePlayer.id &&
+                  pr.contextDefenseId === target.id,
+              ).length;
+              return (
+                <button
+                  key={target.id}
+                  type="button"
+                  aria-pressed={context === target.id}
+                  aria-label={`Conjunto contra ${formationNames(target)}${specific > 0 ? `, ${specific} prints específicos` : ""}`}
+                  onClick={() => setContext(target.id)}
+                  className={`flex max-w-full items-center gap-1.5 rounded-full py-1 pl-1 pr-2.5 text-xs font-bold ${
+                    context === target.id
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "bg-[var(--surface2)] text-[var(--dim)]"
+                  }`}
+                >
+                  <span className="flex -space-x-1.5">
+                    {target.monsterIds.map((id) => {
+                      const m = monstersById.get(id);
+                      return m ? (
+                        <MonsterIcon key={id} monster={m} sizeClass="h-6 w-6 rounded-md" />
+                      ) : null;
+                    })}
+                  </span>
+                  <span className="max-w-44 truncate">{formationNames(target)}</span>
+                  {specific > 0 && (
+                    <span className="shrink-0 rounded-full bg-black/25 px-1.5 text-[11px]">
+                      {specific} específico{specific === 1 ? "" : "s"}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {targets.length === 0 && (
+            <p className="mt-2 text-sm text-[var(--danger)]">
+              Este counter ainda não tem defesa alvo — só o conjunto geral existe por enquanto.
+            </p>
+          )}
+        </section>
+      )}
+
+      <div className="mt-4 grid grid-cols-3 gap-2" role="group" aria-label="Escolher monstro">
+        {formation.monsterIds.map((id, i) => {
+          const m = monstersById.get(id);
+          if (!m) return null;
+          const count = printCountFor(formation, activePlayer.id, i, context);
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={position === i}
+              aria-label={`Prints de ${m.name} (${count} de 8)`}
+              onClick={() => setPosition(i)}
+              className={`flex flex-col items-center gap-1 rounded-2xl p-2 ${
+                position === i
+                  ? "bg-[var(--surface2)] shadow-[inset_0_0_0_2px_var(--accent)]"
+                  : "bg-[var(--surface2)]/60 opacity-70"
+              }`}
+            >
+              <MonsterIcon monster={m} sizeClass="h-14 w-14" />
+              <span className="w-full truncate font-display font-bold leading-tight">{m.name}</span>
+              <span className="text-[11px] font-semibold text-[var(--dim)]">{count}/8 prints</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <p className="mt-3 text-sm text-[var(--dim)]">
+        Opcional: 8 prints de <strong className="text-[var(--text)]">{monster?.name}</strong> — 1 de cada
+        runa (1 a 6) e 1 de cada artefato
+        {context !== null ? ", neste conjunto específico" : ""}.
+      </p>
+
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {PRINT_SLOTS.map(({ slot, label }) => {
+          const entry = effective.get(`${position}-${slot}`);
+          const print = entry?.print;
+          const specific = entry?.specific ?? false;
+          const inherited = Boolean(print) && context !== null && !specific;
+          const busy = busySlot === slot;
+          return (
+            <div key={slot} className="rounded-2xl bg-[var(--surface2)]/70 p-2">
+              <input
+                ref={(el) => {
+                  fileRefs.current[slot] = el;
+                }}
+                type="file"
+                accept="image/*"
+                aria-label={`Enviar print de ${label} de ${monster?.name ?? "monstro"}`}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void upload(slot, file);
+                  e.target.value = "";
+                }}
+              />
+              {print ? (
+                <button
+                  type="button"
+                  aria-label={`Ver print de ${label} de ${monster?.name ?? "monstro"}${specific ? " (específico desta defesa)" : inherited ? " (do conjunto geral)" : ""}`}
+                  onClick={() => onView(print.url, `${monster?.name ?? ""} · ${label} · ${activePlayer.name}`)}
+                  className="relative block w-full"
+                >
+                  <img
+                    src={print.url}
+                    alt={`${label} de ${monster?.name ?? "monstro"}`}
+                    className="h-28 w-full rounded-xl object-cover"
+                  />
+                  {(specific || inherited) && (
+                    <span
+                      className={`absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        specific
+                          ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                          : "bg-black/60 text-white"
+                      }`}
+                    >
+                      {specific ? "Específico" : "Do geral"}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Adicionar print de ${label}`}
+                  onClick={() => fileRefs.current[slot]?.click()}
+                  disabled={busy}
+                  className="flex h-28 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[var(--border)] text-[var(--dim)] disabled:opacity-50"
+                >
+                  {busy ? (
+                    <Loader2 size={22} className="animate-spin" aria-hidden />
+                  ) : (
+                    <Upload size={22} aria-hidden />
+                  )}
+                  <span className="text-xs font-semibold">Enviar print</span>
+                </button>
+              )}
+              <p className="mt-1.5 text-center font-display text-sm font-bold">{label}</p>
+              {print && (
+                <div className="mt-1 flex justify-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={
+                      inherited
+                        ? `Substituir ${label} só contra esta defesa`
+                        : `Trocar print de ${label}`
+                    }
+                    onClick={() => fileRefs.current[slot]?.click()}
+                    disabled={busy}
+                    className="rounded-lg bg-[var(--bg)] px-2 py-1 text-[11px] font-bold disabled:opacity-50"
+                  >
+                    {inherited ? "Substituir aqui" : "Trocar"}
+                  </button>
+                  {!inherited && (
+                    <button
+                      type="button"
+                      aria-label={
+                        specific
+                          ? `Remover print específico de ${label} e voltar ao geral`
+                          : `Remover print de ${label}`
+                      }
+                      onClick={() => void remove(slot)}
+                      disabled={busy}
+                      className="rounded-lg bg-[var(--bg)] px-2 py-1 text-[11px] font-bold text-[var(--danger)] disabled:opacity-50"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+              )}
+              {specific && (
+                <p className="mt-1 text-center text-[10px] leading-tight text-[var(--dim)]">
+                  Remover volta ao print geral.
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <label className="mt-5 block">
+        <span className="font-display text-base font-bold">
+          Anotação do conjunto {context !== null ? "específico" : "geral"} de {activePlayer.name}
+        </span>
+        <textarea
+          aria-label={`Anotação do conjunto de runas de ${activePlayer.name}`}
+          value={noteDraft}
+          onChange={(e) => {
+            setNoteDraft(e.target.value);
+            setNoteSaved(false);
+          }}
+                    rows={2}
+          placeholder="Ex.: Violent/Will, +180 SPD, ordem de ataque…"
+          className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+        />
+      </label>
+      {context !== null && !exactNote && generalNote && (
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          Sem anotação específica: vale a do conjunto geral — “{generalNote}”
+        </p>
+      )}
+      {(noteDraft.trim() !== exactNote || noteSaved) && (
+        <button
+          type="button"
+          onClick={() => void saveNote()}
+          disabled={savingNote || noteDraft.trim() === exactNote}
+          className="mt-2 flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display font-bold text-[var(--on-accent)] disabled:opacity-50"
+        >
+          {savingNote ? (
+            <Loader2 size={16} className="animate-spin" aria-hidden />
+          ) : (
+            <Check size={16} aria-hidden />
+          )}
+          {noteSaved && noteDraft.trim() === exactNote ? "Anotação salva" : "Salvar anotação"}
+        </button>
+      )}
+
+      {error && (
+        <p role="alert" className="mt-3 rounded-xl bg-[var(--danger)]/10 px-3 py-2 text-sm font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+    </SheetShell>
+  );
+}
+
+function PlayersSheet({
+  players,
+  activePlayerId,
+  legacyPrintCount,
+  onSelect,
+  onCreated,
+  onDeleted,
+  onClose,
+}: {
+  players: Player[];
+  activePlayerId: number | null;
+  legacyPrintCount: number;
+  onSelect: (playerId: number) => void;
+  onCreated: (playerId: number, name: string, claimedPrints: number) => void;
+  onDeleted: (playerId: number, name: string) => void;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["state"] });
+
+  const create = async () => {
+    if (!newName.trim()) {
+      setError("Dê um nome ao jogador (o nick no jogo serve).");
+      return;
+    }
+    setError("");
+    setCreating(true);
+    try {
+      const result = await api.createPlayer({ name: newName });
+      await refresh();
+      onCreated(result.id, newName.trim(), result.claimedPrints);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui criar o jogador.");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const rename = async (player: Player) => {
+    if (!editName.trim()) {
+      setError("Dê um nome ao jogador.");
+      return;
+    }
+    setError("");
+    setBusyId(player.id);
+    try {
+      await api.renamePlayer({ id: player.id, name: editName });
+      await refresh();
+      setEditingId(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui renomear.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (player: Player) => {
+    setError("");
+    setBusyId(player.id);
+    try {
+      await api.deletePlayer({ id: player.id });
+      await refresh();
+      setConfirmDeleteId(null);
+      onDeleted(player.id, player.name);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui excluir o jogador.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <SheetShell title="JOGADORES" onClose={onClose}>
+      <p className="text-sm text-[var(--dim)]">
+        As defesas e counters são compartilhados, mas cada jogador tem o próprio
+        conjunto de runas — e, num counter, pode ter um conjunto diferente
+        contra cada defesa alvo. Neste aparelho fica lembrado quem está jogando.
+      </p>
+
+      {players.length > 0 && (
+        <div className="mt-4 space-y-1.5">
+          {players.map((player) => {
+            const isActive = player.id === activePlayerId;
+            const busy = busyId === player.id;
+            return (
+              <div
+                key={player.id}
+                className={`rounded-2xl border px-3 py-2.5 ${
+                  isActive
+                    ? "border-[var(--accent)] bg-[var(--accent)]/10"
+                    : "border-[var(--border)] bg-[var(--surface2)]/60"
+                }`}
+              >
+                {editingId === player.id ? (
+                  <div className="flex items-center gap-2">
+                    <PlayerAvatar player={player} />
+                    <input
+                      aria-label={`Novo nome de ${player.name}`}
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                                            autoFocus
+                      className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-base outline-none focus:border-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Salvar novo nome"
+                      onClick={() => void rename(player)}
+                      disabled={busy}
+                      className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-2 font-display font-bold text-[var(--on-accent)] disabled:opacity-50"
+                    >
+                      Salvar
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Cancelar renomear"
+                      onClick={() => setEditingId(null)}
+                      className="shrink-0 rounded-xl px-2 py-2 text-[var(--dim)]"
+                    >
+                      <X size={17} aria-hidden />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2.5">
+                    <PlayerAvatar player={player} sizeClass="h-10 w-10 text-sm" />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-2 font-display text-lg font-bold leading-tight">
+                        <span className="min-w-0 truncate">{player.name}</span>
+                        {isActive && (
+                          <span className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-0.5 text-[11px] font-bold text-[var(--on-accent)]">
+                            JOGANDO
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs text-[var(--dim)]">
+                        {player.printCount} print{player.printCount === 1 ? "" : "s"} de runas ·{" "}
+                        {player.formationCount} formaç{player.formationCount === 1 ? "ão" : "ões"} cadastrada
+                        {player.formationCount === 1 ? "" : "s"}
+                      </p>
+                    </div>
+                    {!isActive && (
+                      <button
+                        type="button"
+                        aria-label={`Jogar como ${player.name}`}
+                        onClick={() => onSelect(player.id)}
+                        className="shrink-0 rounded-xl bg-[var(--accent)] px-3 py-2 font-display font-bold text-[var(--on-accent)]"
+                      >
+                        Usar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Renomear ${player.name}`}
+                      onClick={() => {
+                        setEditingId(player.id);
+                        setEditName(player.name);
+                        setConfirmDeleteId(null);
+                      }}
+                      className="shrink-0 rounded-lg p-2 text-[var(--dim)]"
+                    >
+                      <Pencil size={16} aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Excluir ${player.name}`}
+                      onClick={() =>
+                        setConfirmDeleteId(confirmDeleteId === player.id ? null : player.id)
+                      }
+                      className="shrink-0 rounded-lg p-2 text-[var(--danger)]"
+                    >
+                      <Trash2 size={16} aria-hidden />
+                    </button>
+                  </div>
+                )}
+                {confirmDeleteId === player.id && (
+                  <div className="mt-2.5 rounded-xl bg-[var(--danger)]/10 px-3 py-2.5">
+                    <p className="text-sm">
+                      Excluir <strong>{player.name}</strong>? Os {player.printCount} prints e
+                      as anotações de runas dele serão apagados. As formações
+                      compartilhadas ficam.
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-bold"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void remove(player)}
+                        disabled={busy}
+                        className="rounded-lg bg-[var(--danger)] px-3 py-1.5 text-sm font-bold text-white disabled:opacity-50"
+                      >
+                        {busy ? "Excluindo…" : "Excluir jogador"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <section className="mt-5">
+        <h3 className="font-display text-lg font-bold">
+          {players.length === 0 ? "Criar seu jogador" : "Novo jogador"}
+        </h3>
+        {players.length === 0 && legacyPrintCount > 0 && (
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            Os {legacyPrintCount} prints de runas já cadastrados passam para este
+            primeiro jogador.
+          </p>
+        )}
+        <div className="mt-2 flex items-center gap-2">
+          <input
+            aria-label="Nome do novo jogador"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void create();
+            }}
+                        placeholder="Nick no jogo…"
+            className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+          />
+          <button
+            type="button"
+            onClick={() => void create()}
+            disabled={creating}
+            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display font-bold text-[var(--on-accent)] disabled:opacity-50"
+          >
+            {creating ? (
+              <Loader2 size={16} className="animate-spin" aria-hidden />
+            ) : (
+              <UserPlus size={16} aria-hidden />
+            )}
+            Criar
+          </button>
+        </div>
+      </section>
+
+      {error && (
+        <p role="alert" className="mt-3 rounded-xl bg-[var(--danger)]/10 px-3 py-2 text-sm font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+    </SheetShell>
+  );
+}
+
+function TargetsSheet({
+  counter,
+  defenses,
+  monstersById,
+  onClose,
+  onSaved,
+}: {
+  counter: Formation | undefined;
+  defenses: Formation[];
+  monstersById: Map<number, Monster>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [selected, setSelected] = useState<number[]>(counter?.targetIds ?? []);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!counter) {
+    return (
+      <SheetShell title="DEFESAS ALVO" onClose={onClose}>
+        <p className="py-8 text-center text-sm text-[var(--dim)]">Counter não encontrado.</p>
+      </SheetShell>
+    );
+  }
+
+  const save = async () => {
+    if (selected.length === 0) {
+      setError("Um counter precisa estar ligado a pelo menos uma defesa alvo.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await api.setCounterTargets({ counterId: counter.id, targetDefenseIds: selected });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui salvar.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SheetShell title="DEFESAS ALVO DO COUNTER" onClose={onClose}>
+      <p className="text-sm text-[var(--dim)]">
+        Contra quais defesas esse counter funciona? Pode marcar mais de uma — o mesmo counter serve
+        para várias defesas, e cada jogador pode ter runas específicas contra
+        cada uma. Desmarcar uma defesa apaga os prints específicos contra ela
+        (o conjunto geral de cada jogador fica).
+      </p>
+      {defenses.length === 0 ? (
+        <p className="py-8 text-center text-sm text-[var(--dim)]">
+          Nenhuma defesa cadastrada ainda. Cadastre uma defesa primeiro.
+        </p>
+      ) : (
+        <div className="mt-3 space-y-1.5">
+          {defenses.map((d) => {
+            const checked = selected.includes(d.id);
+            return (
+              <label
+                key={d.id}
+                className={`flex cursor-pointer items-center gap-2 rounded-xl border px-2 py-1.5 ${
+                  checked
+                    ? "border-[var(--accent)] bg-[var(--accent)]/10"
+                    : "border-[var(--border)] bg-[var(--surface2)]/60"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  aria-label={`Defesa alvo ${d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(", ")}`}
+                  onChange={(e) =>
+                    setSelected((prev) =>
+                      e.target.checked ? [...prev, d.id] : prev.filter((x) => x !== d.id),
+                    )
+                  }
+                  className="h-5 w-5 shrink-0 accent-[var(--accent)]"
+                />
+                <span className="flex -space-x-1.5">
+                  {d.monsterIds.map((id) => {
+                    const m = monstersById.get(id);
+                    return m ? <MonsterIcon key={id} monster={m} sizeClass="h-10 w-10" /> : null;
+                  })}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-display text-lg font-bold">
+                  {d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ")}
+                </span>
+                {(() => {
+                  const specific = counter.prints.filter(
+                    (pr) => pr.contextDefenseId === d.id,
+                  ).length;
+                  return specific > 0 ? (
+                    <span className="shrink-0 rounded-full bg-[var(--accent)]/20 px-2 py-0.5 text-[11px] font-bold text-[var(--accent-strong)]">
+                      {specific} prints específicos
+                    </span>
+                  ) : null;
+                })()}
+              </label>
+            );
+          })}
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="mt-3 rounded-xl bg-[var(--danger)]/10 px-3 py-2 text-sm font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={() => void save()}
+        disabled={saving}
+        className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] py-3.5 font-display text-lg font-bold text-[var(--on-accent)] disabled:opacity-50"
+      >
+        {saving && <Loader2 size={18} className="animate-spin" aria-hidden />}
+        SALVAR DEFESAS ALVO
+      </button>
+    </SheetShell>
+  );
+}
+
+function MonsterDetail({ monster, onClose }: { monster: Monster; onClose: () => void }) {
+  const detail = useQuery({
+    queryKey: ["monster-detail", monster.id],
+    queryFn: () => api.getMonsterDetail({ com2usId: monster.id }),
+    staleTime: Infinity,
+  });
+  const el = elementInfo(monster.element);
+  const leaderSkill = detail.data?.leaderSkill ?? monster.leaderSkill;
+
+  return (
+    <SheetShell title={monster.name.toUpperCase()} onClose={onClose} zIndex={60}>
+      <div className="flex items-center gap-3">
+        <MonsterIcon monster={monster} sizeClass="h-20 w-20" />
+        <div className="min-w-0">
+          <p className="font-display text-2xl font-bold leading-tight">{monster.name}</p>
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+            <span className="font-bold" style={{ color: el.color }}>
+              {el.label}
+            </span>
+            {monster.family && <span className="text-[var(--dim)]">{monster.family}</span>}
+            {monster.archetype && (
+              <span className="text-[var(--dim)]">
+                {ARCHETYPE_PT[monster.archetype] ?? monster.archetype}
+              </span>
+            )}
+            <Stars count={monster.stars} />
+          </p>
+        </div>
+      </div>
+
+      <section className="mt-4 rounded-2xl border border-[var(--accent)]/50 bg-[var(--accent)]/10 p-3">
+        <h3 className="flex items-center gap-1.5 font-display text-base font-bold">
+          <Crown size={16} className="text-[var(--accent)]" aria-hidden />
+          Habilidade de líder
+        </h3>
+        <div className="mt-1.5 flex items-start gap-2">
+          {detail.data?.leaderIconUrl && (
+            <img
+              src={detail.data.leaderIconUrl}
+              alt=""
+              className="h-10 w-10 shrink-0 rounded-lg object-cover"
+            />
+          )}
+          <p className="text-sm">
+            {leaderSkill ?? "Este monstro não tem habilidade de líder."}
+          </p>
+        </div>
+      </section>
+
+      <section className="mt-4">
+        <h3 className="font-display text-base font-bold">Habilidades</h3>
+        {detail.isPending && (
+          <p className="mt-2 flex items-center gap-2 text-sm text-[var(--dim)]">
+            <Loader2 size={16} className="animate-spin" aria-hidden />
+            Buscando habilidades no swgt.io…
+          </p>
+        )}
+        {detail.error && (
+          <div className="mt-2">
+            <p className="text-sm text-[var(--danger)]">
+              Não consegui buscar as habilidades agora.
+            </p>
+            <button
+              type="button"
+              onClick={() => void detail.refetch()}
+              className="mt-2 rounded-xl bg-[var(--accent)] px-4 py-2 font-display font-bold text-[var(--on-accent)]"
+            >
+              Tentar de novo
+            </button>
+          </div>
+        )}
+        {detail.data && detail.data.skills.length === 0 && (
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            Habilidades detalhadas não estão no catálogo local.{" "}
+            <a
+              href={`https://swgt.io/monsterSearch/?com2usID=${monster.id}`}
+              target="_blank"
+              rel="noreferrer"
+              className="font-bold text-[var(--accent-strong)] underline"
+            >
+              Ver no swgt.io
+            </a>
+          </p>
+        )}
+        <div className="mt-2 space-y-2">
+          {detail.data?.skills.map((skill, i) => (
+            <div key={i} className="flex items-start gap-3 rounded-2xl bg-[var(--surface2)]/70 p-3">
+              {skill.iconUrl ? (
+                <img
+                  src={skill.iconUrl}
+                  alt=""
+                  className="h-12 w-12 shrink-0 rounded-xl object-cover"
+                />
+              ) : (
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[var(--bg)] font-display font-bold text-[var(--dim)]">
+                  S{i + 1}
+                </span>
+              )}
+              <div className="min-w-0">
+                <p className="font-display text-base font-bold leading-tight">{skill.name}</p>
+                <p className="mt-0.5 whitespace-pre-wrap text-sm text-[var(--dim)]">
+                  {skill.description}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-right text-[11px] text-[var(--dim)]">
+          Dados e miniaturas: swgt.io
+        </p>
+      </section>
+    </SheetShell>
+  );
+}
