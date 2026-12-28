@@ -78,6 +78,13 @@ function parseCatalog(html) {
   return out;
 }
 
+/** Valor de uma seção do card da habilidade ("multiplier", "scales"); null se não há. */
+function sectionValue(chunk, section) {
+  const re = new RegExp(`monster-${section}-section">[\\s\\S]*?monster-skill-meta-value[^>]*>([\\s\\S]*?)</div>`);
+  const value = chunk.match(re)?.[1];
+  return (value && stripTags(value)) || null;
+}
+
 async function fetchSkills(monster) {
   const html = await fetchText(`https://swgt.io/monsterSearch/?com2usID=${monster.id}`);
   const chunks = html.split('class="monster-skill-card monster-skill-card-compact"').slice(1);
@@ -96,6 +103,8 @@ async function fetchSkills(monster) {
       levelUps: [...chunk.matchAll(/monster-skillup-text[^>]*>([\s\S]*?)<\/span>/g)].map((m) =>
         stripTags(m[1]),
       ),
+      multiplier: sectionValue(chunk, "multiplier"),
+      scalesWith: sectionValue(chunk, "scales"),
     });
   }
   return skills;

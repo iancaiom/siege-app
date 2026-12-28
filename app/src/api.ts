@@ -58,6 +58,9 @@ export interface Skill {
   iconUrl: string | null;
   /** Ganho de cada nível a partir do 2; vazio se a habilidade não sobe. */
   levelUps?: string[];
+  /** Fórmula do swgt.io, ex.: "1.8*{ATK} + 2.7*{DEF}"; null se não causa dano. */
+  multiplier?: string | null;
+  scalesWith?: string | null;
 }
 
 export interface Monster {

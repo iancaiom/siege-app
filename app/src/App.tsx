@@ -2583,6 +2583,14 @@ function TargetsSheet({
   );
 }
 
+/** "1.9*{ATK} x2" → "1.9 × ATK (x2)" */
+function formatMultiplier(formula: string): string {
+  return formula
+    .replace(/[{}]/g, "")
+    .replace(/\s*\*\s*/g, " × ")
+    .replace(/ (x\d+)$/, " ($1)");
+}
+
 function MonsterDetail({ monster, onClose }: { monster: Monster; onClose: () => void }) {
   const detail = useQuery({
     queryKey: ["monster-detail", monster.id],
@@ -2686,6 +2694,18 @@ function MonsterDetail({ monster, onClose }: { monster: Monster; onClose: () => 
                 <p className="mt-0.5 whitespace-pre-wrap text-sm text-[var(--dim)]">
                   {skill.description}
                 </p>
+                {skill.multiplier && (
+                  <p className="mt-2 text-xs text-[var(--dim)]">
+                    <span className="font-bold text-[var(--text)]">Multiplicador:</span>{" "}
+                    {formatMultiplier(skill.multiplier)}
+                  </p>
+                )}
+                {skill.scalesWith && (
+                  <p className="mt-0.5 text-xs text-[var(--dim)]">
+                    <span className="font-bold text-[var(--text)]">Escala com:</span>{" "}
+                    {skill.scalesWith}
+                  </p>
+                )}
                 {skill.levelUps && skill.levelUps.length > 0 && (
                   <div className="mt-2 text-xs">
                     <p className="font-bold">Nível máximo: {skill.levelUps.length + 1}</p>
