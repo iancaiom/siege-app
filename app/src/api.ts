@@ -199,7 +199,9 @@ async function getRemoteFile(
 ): Promise<RemoteFile | null> {
   const res = await fetch(
     `${contentsUrl(settings, path)}?ref=${encodeURIComponent(settings.branch)}`,
-    { headers: ghHeaders(settings) },
+    // O GitHub manda cachear esta leitura por 60s; sem revalidar, o app relê a
+    // versão antiga (e o SHA antigo) logo depois de salvar.
+    { headers: ghHeaders(settings), cache: "no-cache" },
   );
   if (res.status === 404) return null;
   if (!res.ok) throw ghError(res.status, `Lendo ${path}`);
@@ -339,7 +341,10 @@ async function printUrl(settings: Settings, path: string): Promise<string> {
   if (cached) return cached;
   const res = await fetch(
     `${contentsUrl(settings, path)}?ref=${encodeURIComponent(settings.branch)}`,
-    { headers: { ...ghHeaders(settings), Accept: "application/vnd.github.raw" } },
+    {
+      headers: { ...ghHeaders(settings), Accept: "application/vnd.github.raw" },
+      cache: "no-cache", // um print trocado mantém o mesmo endereço
+    },
   );
   if (!res.ok) return "";
   const blob = await res.blob();
