@@ -52,6 +52,14 @@ export function saveSettings(settings: Settings): void {
 
 // ---------------------------------------------------------------- tipos
 
+export interface Skill {
+  name: string;
+  description: string;
+  iconUrl: string | null;
+  /** Ganho de cada nível a partir do 2; vazio se a habilidade não sobe. */
+  levelUps?: string[];
+}
+
 export interface Monster {
   id: number;
   name: string;
@@ -61,7 +69,7 @@ export interface Monster {
   archetype: string;
   iconUrl: string | null;
   leaderSkill: string | null;
-  skills?: { name: string; description: string; iconUrl: string | null }[];
+  skills?: Skill[];
   leaderIconUrl?: string | null;
 }
 
@@ -475,7 +483,7 @@ export const api = {
   async getMonsterDetail(args: { com2usId: number }): Promise<{
     leaderSkill: string | null;
     leaderIconUrl: string | null;
-    skills: { name: string; description: string; iconUrl: string | null }[];
+    skills: Skill[];
   }> {
     const monsters = await loadCatalog();
     const monster = monsters.find((m) => m.id === args.com2usId);

@@ -92,6 +92,10 @@ async function fetchSkills(monster) {
       name: stripTags(name).replace(/\(Passive\) Passive$/, "(Passive)"),
       description: desc ? stripTags(desc) : "",
       iconUrl: icon ? `${CDN}/skills/${icon}` : null,
+      // Ganho de cada nível a partir do 2 (nível máximo = levelUps.length + 1).
+      levelUps: [...chunk.matchAll(/monster-skillup-text[^>]*>([\s\S]*?)<\/span>/g)].map((m) =>
+        stripTags(m[1]),
+      ),
     });
   }
   return skills;

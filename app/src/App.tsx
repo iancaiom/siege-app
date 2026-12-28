@@ -2686,6 +2686,18 @@ function MonsterDetail({ monster, onClose }: { monster: Monster; onClose: () => 
                 <p className="mt-0.5 whitespace-pre-wrap text-sm text-[var(--dim)]">
                   {skill.description}
                 </p>
+                {skill.levelUps && skill.levelUps.length > 0 && (
+                  <div className="mt-2 text-xs">
+                    <p className="font-bold">Nível máximo: {skill.levelUps.length + 1}</p>
+                    <ul className="mt-0.5 text-[var(--dim)]">
+                      {skill.levelUps.map((gain, level) => (
+                        <li key={level}>
+                          <span className="font-semibold">Nv. {level + 2}</span> {gain}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             </div>
           ))}
