@@ -26,7 +26,7 @@ const CDN = "https://do9d4mpqk497d.cloudfront.net/common/images";
 
 export function loadSettings(): Settings {
   const fallback: Settings = {
-    owner: "iancaiom",
+    owner: "redstar-siege",
     repo: "summoners-war-siege",
     branch: "main",
     token: "",

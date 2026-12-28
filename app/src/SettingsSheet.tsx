@@ -74,6 +74,10 @@ export function SettingsSheet({
             → Fine-grained tokens → Generate new token.
           </li>
           <li>
+            Em “Resource owner”, escolha o dono do repositório dos dados,
+            informado abaixo (não a sua conta pessoal).
+          </li>
+          <li>
             Em “Repository access”, escolha <em>Only select repositories</em>{" "}
             e selecione só o repositório dos dados, informado abaixo.
           </li>
