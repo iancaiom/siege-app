@@ -4,12 +4,14 @@ import {
   Camera,
   Check,
   ChevronDown,
+  Copy,
   Crown,
   Eye,
   ImagePlus,
   Info,
   Layers,
   Loader2,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
@@ -29,6 +31,7 @@ import {
   ANY_MONSTER,
   api,
   isSecondAwakened,
+  MAX_DUPES,
   vsIconBoxes,
   type ApiResponse,
   type IconBox,
@@ -44,6 +47,8 @@ type Formation = State["formations"][number];
 type Player = State["players"][number];
 type RunePrint = Formation["prints"][number];
 type Kind = "defense" | "counter";
+type Tab = Kind | "dupes";
+type DupeVote = State["dupeVotes"][number];
 
 const ACTIVE_PLAYER_KEY = "siege-active-player-id";
 const PLAYER_COLORS = [
@@ -301,12 +306,13 @@ type Sheet =
   | { type: "prints"; formationId: number; position: number; initialContext: number | null }
   | { type: "targets"; counterId: number }
   | { type: "players" }
+  | { type: "dupes"; monsterId: number }
   | null;
 
 export function App() {
   const queryClient = useQueryClient();
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
-  const [tab, setTab] = useState<Kind>("defense");
+  const [tab, setTab] = useState<Tab>("defense");
   const [search, setSearch] = useState("");
   const [targetFilter, setTargetFilter] = useState<number | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -529,8 +535,8 @@ export function App() {
 
           <div
             role="tablist"
-            aria-label="Tipo de formação"
-            className="mt-2 grid grid-cols-2 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1"
+            aria-label="Seções"
+            className="mt-2 grid grid-cols-3 gap-1 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1"
           >
             <button
               type="button"
@@ -562,9 +568,23 @@ export function App() {
               COUNTERS
               <span className="shrink-0 rounded-full bg-black/20 px-1.5 text-xs">{counters.length}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "dupes"}
+              onClick={() => setTab("dupes")}
+              className={`flex min-w-0 items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 font-display text-sm font-bold leading-tight tracking-wide sm:gap-2 sm:px-2 sm:text-base ${
+                tab === "dupes"
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "text-[var(--dim)]"
+              }`}
+            >
+              <Copy size={18} aria-hidden className="hidden shrink-0 sm:block" />
+              GUIA DE DUPES
+            </button>
           </div>
 
-          <div className="relative mt-3">
+          <div className={`relative mt-3 ${tab === "dupes" ? "hidden" : ""}`}>
             <Search
               size={18}
               aria-hidden
@@ -692,7 +712,7 @@ export function App() {
           <div className="mb-4 flex items-center gap-2 text-sm text-[var(--dim)]">
             <PlayerAvatar player={activePlayer} sizeClass="h-6 w-6 text-[11px]" />
             <span className="min-w-0 flex-1">
-              Conjuntos de runas de{" "}
+              {tab === "dupes" ? "Opinando como" : "Conjuntos de runas de"}{" "}
               <strong className="text-[var(--text)]">{activePlayer.name}</strong>
               {tab === "counter" && filterDefense
                 ? " contra a defesa filtrada (específico substitui o geral)"
@@ -823,20 +843,36 @@ export function App() {
             )}
           </>
         )}
+
+        {data && tab === "dupes" && (
+          <MonsterBrowser
+            monsters={data.monsters}
+            verb="Ver dupes de"
+            onPick={(monster) => setSheet({ type: "dupes", monsterId: monster.id })}
+            onMonsterDetail={setDetailMonsterId}
+            badge={(monster) => <DupeSummary votes={data.dupeVotes.filter((v) => v.monsterId === monster.id)} />}
+          >
+            <p className="mt-3 text-sm text-[var(--dim)]">
+              Toque em um monstro para ver os times de ataque com ele e dizer se vale a pena ter dupe.
+            </p>
+          </MonsterBrowser>
+        )}
       </main>
 
-      <div className="z-30 shrink-0 pb-safe pt-2">
-        <div className="mx-auto max-w-5xl px-4">
-          <button
-            type="button"
-            onClick={() => setSheet({ type: "form", kind: tab })}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] py-3.5 font-display text-lg font-bold tracking-wide text-[var(--on-accent)] shadow-lg"
-          >
-            <Plus size={20} aria-hidden />
-            {tab === "defense" ? "CADASTRAR NOVA DEFESA" : "CADASTRAR NOVO COUNTER"}
-          </button>
+      {tab !== "dupes" && (
+        <div className="z-30 shrink-0 pb-safe pt-2">
+          <div className="mx-auto max-w-5xl px-4">
+            <button
+              type="button"
+              onClick={() => setSheet({ type: "form", kind: tab })}
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] py-3.5 font-display text-lg font-bold tracking-wide text-[var(--on-accent)] shadow-lg"
+            >
+              <Plus size={20} aria-hidden />
+              {tab === "defense" ? "CADASTRAR NOVA DEFESA" : "CADASTRAR NOVO COUNTER"}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {sheet?.type === "form" && data && (
         <FormationForm
@@ -876,6 +912,20 @@ export function App() {
           onClose={() => setSheet(null)}
           onSwitchPlayer={() => setSheet({ type: "players" })}
           onView={(url, title) => setViewer({ url, title })}
+        />
+      )}
+
+      {sheet?.type === "dupes" && data && monstersById.get(sheet.monsterId) && (
+        <DupesSheet
+          monster={monstersById.get(sheet.monsterId) as Monster}
+          formations={data.formations}
+          votes={data.dupeVotes.filter((v) => v.monsterId === sheet.monsterId)}
+          activePlayer={activePlayer}
+          playersById={playersById}
+          monstersById={monstersById}
+          onMonsterDetail={setDetailMonsterId}
+          onChoosePlayer={() => setSheet({ type: "players" })}
+          onClose={() => setSheet(null)}
         />
       )}
 
@@ -1554,21 +1604,29 @@ function sortMonsters(monsters: Monster[], sort: MonsterSort): Monster[] {
   );
 }
 
-function MonsterPicker({
+/** Busca, filtros, ordenação e grade de monstros; usado no seletor e no Guia de Dupes. */
+function MonsterBrowser({
   monsters,
-  excludedIds,
+  verb,
   onPick,
-  onClose,
   onMonsterDetail,
-  exceptions,
+  excludedIds = [],
+  markedIds,
+  autoFocus = false,
+  badge,
+  children,
 }: {
   monsters: Monster[];
-  excludedIds: number[];
-  /** Modo exceções: cada toque marca/desmarca e a tela só fecha em "Concluir". */
-  exceptions?: number[];
+  /** Ação do toque, lida por leitores de tela: "Escolher Riley (Vento)". */
+  verb: string;
   onPick: (monster: Monster) => void;
-  onClose: () => void;
   onMonsterDetail: (id: number) => void;
+  excludedIds?: number[];
+  markedIds?: number[];
+  autoFocus?: boolean;
+  badge?: (monster: Monster) => React.ReactNode;
+  /** Conteúdo entre os filtros e a grade. */
+  children?: React.ReactNode;
 }) {
   const [search, setSearch] = useState("");
   const [element, setElement] = useState<string>("all");
@@ -1601,7 +1659,7 @@ function MonsterPicker({
   const shown = filtered.slice(0, 400);
 
   return (
-    <SheetShell title={exceptions ? "ESCOLHER EXCEÇÕES" : "ESCOLHER MONSTRO"} onClose={onClose} zIndex={50}>
+    <>
       <div className="relative">
         <Search
           size={18}
@@ -1613,7 +1671,7 @@ function MonsterPicker({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Nome do monstro ou família…"
-          autoFocus
+          autoFocus={autoFocus}
           className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
         />
       </div>
@@ -1697,20 +1755,7 @@ function MonsterPicker({
         ))}
       </div>
 
-      {!exceptions && (
-        <button
-          type="button"
-          aria-label="Qualquer monstro: deixar esta posição livre"
-          onClick={() => onPick(ANY_MONSTER)}
-          className="mt-3 flex w-full items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)]/60 p-2 text-left"
-        >
-          <MonsterIcon monster={ANY_MONSTER} sizeClass="h-11 w-11 shrink-0" />
-          <span>
-            <span className="block font-display text-base font-bold leading-tight">Qualquer monstro</span>
-            <span className="block text-xs text-[var(--dim)]">Deixa esta posição livre na formação</span>
-          </span>
-        </button>
-      )}
+      {children}
 
       {monsters.length === 0 ? (
         <p className="py-10 text-center text-sm text-[var(--dim)]">
@@ -1727,14 +1772,14 @@ function MonsterPicker({
           <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6">
             {shown.map((m) => {
               const excluded = excludedIds.includes(m.id);
-              const marked = exceptions?.includes(m.id) ?? false;
+              const marked = markedIds?.includes(m.id) ?? false;
               return (
                 <div key={m.id} className={`relative ${excluded ? "opacity-35" : ""}`}>
                   <button
                     type="button"
                     disabled={excluded}
-                    aria-label={`${exceptions ? "Exceto" : "Escolher"} ${m.name} (${elementInfo(m.element).label})`}
-                    aria-pressed={exceptions ? marked : undefined}
+                    aria-label={`${verb} ${m.name} (${elementInfo(m.element).label})`}
+                    aria-pressed={markedIds ? marked : undefined}
                     onClick={() => onPick(m)}
                     className={`flex w-full flex-col items-center gap-1 rounded-2xl p-1.5 ${
                       marked
@@ -1747,6 +1792,7 @@ function MonsterPicker({
                       {m.name}
                     </span>
                     <Stars count={m.stars} />
+                    {badge?.(m)}
                   </button>
                   <button
                     type="button"
@@ -1767,6 +1813,52 @@ function MonsterPicker({
           )}
         </>
       )}
+    </>
+  );
+}
+
+function MonsterPicker({
+  monsters,
+  excludedIds,
+  onPick,
+  onClose,
+  onMonsterDetail,
+  exceptions,
+}: {
+  monsters: Monster[];
+  excludedIds: number[];
+  /** Modo exceções: cada toque marca/desmarca e a tela só fecha em "Concluir". */
+  exceptions?: number[];
+  onPick: (monster: Monster) => void;
+  onClose: () => void;
+  onMonsterDetail: (id: number) => void;
+}) {
+  return (
+    <SheetShell title={exceptions ? "ESCOLHER EXCEÇÕES" : "ESCOLHER MONSTRO"} onClose={onClose} zIndex={50}>
+      <MonsterBrowser
+        monsters={monsters}
+        verb={exceptions ? "Exceto" : "Escolher"}
+        onPick={onPick}
+        onMonsterDetail={onMonsterDetail}
+        excludedIds={excludedIds}
+        markedIds={exceptions}
+        autoFocus
+      >
+        {!exceptions && (
+          <button
+            type="button"
+            aria-label="Qualquer monstro: deixar esta posição livre"
+            onClick={() => onPick(ANY_MONSTER)}
+            className="mt-3 flex w-full items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)]/60 p-2 text-left"
+          >
+            <MonsterIcon monster={ANY_MONSTER} sizeClass="h-11 w-11 shrink-0" />
+            <span>
+              <span className="block font-display text-base font-bold leading-tight">Qualquer monstro</span>
+              <span className="block text-xs text-[var(--dim)]">Deixa esta posição livre na formação</span>
+            </span>
+          </button>
+        )}
+      </MonsterBrowser>
       {exceptions && (
         <button
           type="button"
@@ -1776,6 +1868,248 @@ function MonsterPicker({
           CONCLUIR ({exceptions.length} {exceptions.length === 1 ? "exceção" : "exceções"})
         </button>
       )}
+    </SheetShell>
+  );
+}
+
+/** "✅ 3 ❌ 1"; nada enquanto ninguém opinou. */
+function DupeSummary({ votes }: { votes: DupeVote[] }) {
+  if (votes.length === 0) return null;
+  const yes = votes.filter((v) => v.worth).length;
+  const no = votes.length - yes;
+  return (
+    <span className="text-[11px] font-bold" aria-label={`Dupe vale a pena: ${yes} sim, ${no} não`}>
+      {yes > 0 && `✅ ${yes}`} {no > 0 && `❌ ${no}`}
+    </span>
+  );
+}
+
+/** Opinião editável do jogador atual sobre os dupes de um monstro. */
+function DupeVoteEditor({
+  monsterId,
+  player,
+  saved,
+}: {
+  monsterId: number;
+  player: Player;
+  saved: DupeVote | undefined;
+}) {
+  const queryClient = useQueryClient();
+  const [worth, setWorth] = useState<boolean | null>(saved?.worth ?? null);
+  const [count, setCount] = useState(saved?.count ?? 1);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const changed = worth !== (saved?.worth ?? null) || (worth === true && count !== saved?.count);
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await api.setDupeVote({
+        monsterId,
+        playerId: player.id,
+        vote: worth === null ? null : { worth, count: worth ? count : null },
+      });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui salvar. Tente de novo.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 rounded-2xl border border-[var(--accent)]/60 bg-[var(--surface2)]/50 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <PlayerAvatar player={player} />
+        <strong className="min-w-0 flex-1 truncate">{player.name}</strong>
+        {([[true, "✅", "Sim, vale a pena"], [false, "❌", "Não vale a pena"]] as const).map(
+          ([value, icon, label]) => (
+            <button
+              key={icon}
+              type="button"
+              aria-label={label}
+              aria-pressed={worth === value}
+              disabled={saving}
+              onClick={() => setWorth(worth === value ? null : value)}
+              className={`rounded-xl border-2 px-4 py-1.5 text-xl ${
+                worth === value
+                  ? "border-[var(--accent)] bg-[var(--accent)]/20"
+                  : "border-[var(--border)] bg-[var(--surface)] opacity-60"
+              }`}
+            >
+              {icon}
+            </button>
+          ),
+        )}
+      </div>
+      {worth === true && (
+        <div className="mt-3 flex items-center gap-2">
+          <span className="flex-1 text-sm font-bold">Quantos dupes?</span>
+          <button
+            type="button"
+            aria-label="Menos um dupe"
+            disabled={saving || count <= 1}
+            onClick={() => setCount(count - 1)}
+            className="rounded-lg bg-[var(--surface)] p-2 disabled:opacity-40"
+          >
+            <Minus size={16} aria-hidden />
+          </button>
+          <output aria-label="Quantidade de dupes" className="w-8 text-center font-display text-xl font-bold">
+            {count}
+          </output>
+          <button
+            type="button"
+            aria-label="Mais um dupe"
+            disabled={saving || count >= MAX_DUPES}
+            onClick={() => setCount(count + 1)}
+            className="rounded-lg bg-[var(--surface)] p-2 disabled:opacity-40"
+          >
+            <Plus size={16} aria-hidden />
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+      {changed && (
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving}
+          className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 font-display font-bold text-[var(--on-accent)] disabled:opacity-50"
+        >
+          {saving && <Loader2 size={16} className="animate-spin" aria-hidden />}
+          {worth === null ? "APAGAR MINHA OPINIÃO" : "SALVAR MINHA OPINIÃO"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DupesSheet({
+  monster,
+  formations,
+  votes,
+  activePlayer,
+  playersById,
+  monstersById,
+  onMonsterDetail,
+  onChoosePlayer,
+  onClose,
+}: {
+  monster: Monster;
+  formations: Formation[];
+  votes: DupeVote[];
+  activePlayer: Player | null;
+  playersById: Map<number, Player>;
+  monstersById: Map<number, Monster>;
+  onMonsterDetail: (id: number) => void;
+  onChoosePlayer: () => void;
+  onClose: () => void;
+}) {
+  const teams = formations.filter((f) => f.kind === "counter" && f.monsterIds.includes(monster.id));
+  const others = votes.filter((v) => v.playerId !== activePlayer?.id && playersById.has(v.playerId));
+
+  return (
+    <SheetShell title="GUIA DE DUPES" onClose={onClose}>
+      <div className="flex items-center gap-3">
+        <MonsterIcon monster={monster} sizeClass="h-14 w-14" />
+        <div className="min-w-0 flex-1">
+          <p className="font-display text-xl font-bold leading-tight">{monster.name}</p>
+          <p className="flex items-center gap-2 text-sm font-semibold" style={{ color: elementInfo(monster.element).color }}>
+            {elementInfo(monster.element).label}
+            <Stars count={monster.stars} />
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onMonsterDetail(monster.id)}
+          className="flex items-center gap-1 rounded-lg bg-[var(--surface2)] px-2.5 py-2 text-xs font-bold"
+        >
+          <Info size={14} aria-hidden /> Skills
+        </button>
+      </div>
+
+      <section className="mt-5" aria-label="Vale a pena ter dupe?">
+        <h3 className="flex items-center justify-between gap-2 font-display text-base font-bold">
+          Vale a pena ter dupe?
+          <DupeSummary votes={votes} />
+        </h3>
+        {activePlayer ? (
+          <DupeVoteEditor
+            key={activePlayer.id}
+            monsterId={monster.id}
+            player={activePlayer}
+            saved={votes.find((v) => v.playerId === activePlayer.id)}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={onChoosePlayer}
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 font-display font-bold text-[var(--on-accent)]"
+          >
+            <Users size={16} aria-hidden /> Selecione seu jogador para opinar
+          </button>
+        )}
+        {others.length > 0 && (
+          <ul aria-label="Opinião dos outros jogadores" className="mt-2 space-y-1.5">
+            {others.map((v) => {
+              const player = playersById.get(v.playerId) as Player;
+              return (
+                <li key={v.playerId} className="flex items-center gap-2 rounded-xl bg-[var(--surface2)]/60 px-3 py-2 text-sm">
+                  <PlayerAvatar player={player} sizeClass="h-6 w-6 text-[11px]" />
+                  <span className="min-w-0 flex-1 truncate font-semibold">{player.name}</span>
+                  <span className="font-bold">
+                    {v.worth ? `✅ ${v.count} dupe${v.count === 1 ? "" : "s"}` : "❌ Não"}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-5" aria-label="Times de ataque">
+        <h3 className="font-display text-base font-bold">
+          Times de ataque com {monster.name} ({teams.length})
+        </h3>
+        {teams.length === 0 && (
+          <p className="mt-1 text-sm text-[var(--dim)]">Ninguém registrou um counter com este monstro ainda.</p>
+        )}
+        <ul className="mt-2 space-y-2">
+          {teams.map((f) => {
+            const creator = f.createdByPlayerId !== null ? playersById.get(f.createdByPlayerId) : undefined;
+            const targets = formations.filter((d) => f.targetIds.includes(d.id));
+            return (
+              <li key={f.id} className="rounded-2xl bg-[var(--surface2)]/60 p-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex shrink-0 gap-1">
+                    {f.monsterIds.map((id, i) => {
+                      const m = monstersById.get(id);
+                      return m ? <MonsterIcon key={i} monster={m} sizeClass="h-9 w-9" /> : null;
+                    })}
+                  </span>
+                  <span className="min-w-0 text-sm font-bold leading-tight">{monsterNames(f, monstersById)}</span>
+                </div>
+                {targets.length > 0 && (
+                  <p className="mt-2 text-xs text-[var(--dim)]">
+                    <strong>Contra:</strong> {targets.map((d) => monsterNames(d, monstersById)).join(" | ")}
+                  </p>
+                )}
+                {f.notes && <p className="mt-1 whitespace-pre-wrap text-xs">{f.notes}</p>}
+                {creator && (
+                  <p className="mt-1.5 flex items-center gap-1 text-[11px] font-semibold text-[var(--dim)]">
+                    <PlayerAvatar player={creator} sizeClass="h-4 w-4 text-[9px]" /> por {creator.name}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
     </SheetShell>
   );
 }

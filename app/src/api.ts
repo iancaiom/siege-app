@@ -144,6 +144,17 @@ interface DbRuneNote {
   contextDefenseId: number | null;
   notes: string;
 }
+/** Voto de um jogador no Guia de Dupes; um por jogador e monstro. */
+export interface DupeVote {
+  monsterId: number;
+  playerId: number;
+  worth: boolean;
+  /** Quantos dupes valem a pena; null quando não vale. */
+  count: number | null;
+}
+
+export const MAX_DUPES = 20;
+
 interface Db {
   version: 1;
   nextPlayerId: number;
@@ -153,6 +164,7 @@ interface Db {
   formations: DbFormation[];
   prints: DbPrint[];
   runeNotes: DbRuneNote[];
+  dupeVotes: DupeVote[];
 }
 
 const EMPTY_DB: Db = {
@@ -164,6 +176,7 @@ const EMPTY_DB: Db = {
   formations: [],
   prints: [],
   runeNotes: [],
+  dupeVotes: [],
 };
 
 export interface State {
@@ -189,6 +202,7 @@ export interface State {
     }[];
     runeNotes: DbRuneNote[];
   }[];
+  dupeVotes: DupeVote[];
   catalog: { total: number; iconsReady: number };
   storage: { configured: boolean; readOnly: boolean; message: string };
 }
@@ -520,6 +534,7 @@ export const api = {
       })),
       monsters,
       formations,
+      dupeVotes: db.dupeVotes,
       catalog: { total: monsters.length, iconsReady: monsters.length },
       storage: {
         configured: Boolean(settings.token),
@@ -772,6 +787,27 @@ export const api = {
     return { ok: true };
   },
 
+  /** Grava o voto do jogador no Guia de Dupes; `vote: null` apaga. */
+  async setDupeVote(args: {
+    monsterId: number;
+    playerId: number;
+    vote: { worth: boolean; count: number | null } | null;
+  }): Promise<{ ok: boolean }> {
+    const { monsterId, playerId, vote } = args;
+    const monster = (await loadCatalog()).find((m) => m.id === monsterId);
+    if (!monster) throw new Error("Monstro não encontrado no catálogo.");
+    const count = vote?.worth ? vote.count : null;
+    if (vote?.worth && !(Number.isInteger(count) && count! >= 1 && count! <= MAX_DUPES)) {
+      throw new Error(`Informe de 1 a ${MAX_DUPES} dupes.`);
+    }
+    await mutateDb(`Guia de Dupes: ${monster.name}`, (db) => {
+      if (!db.players.some((p) => p.id === playerId)) throw new Error("Jogador não encontrado.");
+      db.dupeVotes = db.dupeVotes.filter((v) => v.monsterId !== monsterId || v.playerId !== playerId);
+      if (vote) db.dupeVotes.push({ monsterId, playerId, worth: vote.worth, count });
+    });
+    return { ok: true };
+  },
+
   async createPlayer(args: { name: string }): Promise<{ id: number; claimedPrints: number }> {
     const name = args.name.trim();
     if (!name) throw new Error("Dê um nome ao jogador.");
@@ -820,6 +856,7 @@ export const api = {
       draft.players = draft.players.filter((p) => p.id !== args.id);
       draft.prints = draft.prints.filter((p) => p.playerId !== args.id);
       draft.runeNotes = draft.runeNotes.filter((n) => n.playerId !== args.id);
+      draft.dupeVotes = draft.dupeVotes.filter((v) => v.playerId !== args.id);
     });
     for (const path of paths) {
       await deleteRemoteFile(settings, path, "Apagar print do jogador excluído").catch(() => undefined);
