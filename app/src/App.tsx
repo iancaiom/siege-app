@@ -25,7 +25,7 @@ import {
   X,
   Settings as SettingsIcon,
 } from "lucide-react";
-import { api, vsIconBoxes, type ApiResponse, type IconBox, type Settings } from "./api";
+import { ANY_MONSTER, api, vsIconBoxes, type ApiResponse, type IconBox, type Settings } from "./api";
 import { SettingsSheet } from "./SettingsSheet";
 
 type State = ApiResponse<typeof api, "getState">;
@@ -149,6 +149,7 @@ const PRINT_SLOTS = [
 type PrintSlot = (typeof PRINT_SLOTS)[number]["slot"];
 
 function elementInfo(element: string) {
+  if (element === ANY_MONSTER.element) return { key: element, label: "monstro", color: "#94a3b8" };
   return ELEMENTS.find((e) => e.key === element) ?? ELEMENTS[0];
 }
 
@@ -253,7 +254,7 @@ function MonsterIcon({
       className={`${sizeClass} flex items-center justify-center rounded-xl font-display text-lg font-bold`}
       style={{ background: `${el.color}33`, boxShadow: `inset 0 0 0 2px ${el.color}`, color: el.color }}
     >
-      {monster.name.slice(0, 2).toUpperCase()}
+      {monster.id === ANY_MONSTER.id ? "?" : monster.name.slice(0, 2).toUpperCase()}
     </div>
   );
 }
@@ -301,7 +302,7 @@ export function App() {
 
   const data = state.data;
   const monstersById = useMemo(
-    () => new Map((data?.monsters ?? []).map((m) => [m.id, m])),
+    () => new Map([ANY_MONSTER, ...(data?.monsters ?? [])].map((m) => [m.id, m])),
     [data],
   );
   const defenses = useMemo(
@@ -1041,6 +1042,7 @@ function FormationCard({
           }
           const el = elementInfo(monster.element);
           const isLeader = position === 0;
+          const isAny = monster.id === ANY_MONSTER.id;
           return (
             <div
               key={position}
@@ -1057,7 +1059,8 @@ function FormationCard({
               )}
               <button
                 type="button"
-                aria-label={`Ver habilidades de ${monster.name}`}
+                aria-label={isAny ? "Qualquer monstro" : `Ver habilidades de ${monster.name}`}
+                disabled={isAny}
                 onClick={() => onMonster(monster.id)}
                 className="mt-1 flex w-full flex-col items-center gap-1"
               >
@@ -1070,23 +1073,25 @@ function FormationCard({
                   <Stars count={monster.stars} />
                 </span>
               </button>
-              <button
-                type="button"
-                aria-label={
-                  activePlayer
-                    ? `Prints de runas e artefatos de ${monster.name} no conjunto de ${activePlayer.name} (${printCount} de 8)`
-                    : `Prints de runas e artefatos de ${monster.name} — selecione um jogador primeiro`
-                }
-                onClick={() => onPrints(position)}
-                className={`mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg px-1 py-1 text-[11px] font-semibold ${
-                  printCount > 0
-                    ? "bg-[var(--accent)]/20 text-[var(--accent-strong)]"
-                    : "text-[var(--dim)]"
-                }`}
-              >
-                <ImagePlus size={12} aria-hidden />
-                {activePlayer ? `Runas ${printCount}/8` : "Runas"}
-              </button>
+              {!isAny && (
+                <button
+                  type="button"
+                  aria-label={
+                    activePlayer
+                      ? `Prints de runas e artefatos de ${monster.name} no conjunto de ${activePlayer.name} (${printCount} de 8)`
+                      : `Prints de runas e artefatos de ${monster.name} — selecione um jogador primeiro`
+                  }
+                  onClick={() => onPrints(position)}
+                  className={`mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg px-1 py-1 text-[11px] font-semibold ${
+                    printCount > 0
+                      ? "bg-[var(--accent)]/20 text-[var(--accent-strong)]"
+                      : "text-[var(--dim)]"
+                  }`}
+                >
+                  <ImagePlus size={12} aria-hidden />
+                  {activePlayer ? `Runas ${printCount}/8` : "Runas"}
+                </button>
+              )}
             </div>
           );
         })}
@@ -1110,10 +1115,10 @@ function FormationCard({
                 className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface2)] py-1 pl-1 pr-2.5 text-xs font-semibold"
               >
                 <span className="flex -space-x-1.5">
-                  {t.monsterIds.map((id) => {
+                  {t.monsterIds.map((id, i) => {
                     const m = monstersById.get(id);
                     return m ? (
-                      <MonsterIcon key={id} monster={m} sizeClass="h-6 w-6 rounded-md" />
+                      <MonsterIcon key={i} monster={m} sizeClass="h-6 w-6 rounded-md" />
                     ) : null;
                   })}
                 </span>
@@ -1468,6 +1473,19 @@ function MonsterPicker({
         ))}
       </div>
 
+      <button
+        type="button"
+        aria-label="Qualquer monstro: deixar esta posição livre"
+        onClick={() => onPick(ANY_MONSTER)}
+        className="mt-3 flex w-full items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)]/60 p-2 text-left"
+      >
+        <MonsterIcon monster={ANY_MONSTER} sizeClass="h-11 w-11 shrink-0" />
+        <span>
+          <span className="block font-display text-base font-bold leading-tight">Qualquer monstro</span>
+          <span className="block text-xs text-[var(--dim)]">Deixa esta posição livre na formação</span>
+        </span>
+      </button>
+
       {monsters.length === 0 ? (
         <p className="py-10 text-center text-sm text-[var(--dim)]">
           Catálogo de monstros ainda sincronizando com o swgt.io… feche e aguarde alguns segundos.
@@ -1730,7 +1748,7 @@ function FormationForm({
         {slots.map((monsterId, position) => (
           <SlotPickerBox
             key={position}
-            monster={monsterId ? monstersById.get(monsterId) ?? null : null}
+            monster={monsterId !== null ? monstersById.get(monsterId) ?? null : null}
             isLeader={position === 0}
             label={
               position === 0
@@ -1780,9 +1798,9 @@ function FormationForm({
                       className="h-5 w-5 shrink-0 accent-[var(--accent)]"
                     />
                     <span className="flex -space-x-1.5">
-                      {d.monsterIds.map((id) => {
+                      {d.monsterIds.map((id, i) => {
                         const m = monstersById.get(id);
-                        return m ? <MonsterIcon key={id} monster={m} sizeClass="h-9 w-9" /> : null;
+                        return m ? <MonsterIcon key={i} monster={m} sizeClass="h-9 w-9" /> : null;
                       })}
                     </span>
                     <span className="min-w-0 flex-1 truncate font-display font-bold">
@@ -1812,7 +1830,7 @@ function FormationForm({
                 {targetSlots.map((monsterId, position) => (
                   <SlotPickerBox
                     key={position}
-                    monster={monsterId ? monstersById.get(monsterId) ?? null : null}
+                    monster={monsterId !== null ? monstersById.get(monsterId) ?? null : null}
                     isLeader={position === 0}
                     label={
                       position === 0
@@ -1951,7 +1969,7 @@ function PrintsSheet({
   const formationNames = (f: Formation) =>
     f.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ");
   const monsterId = formation.monsterIds[position];
-  const monster = monsterId ? monstersById.get(monsterId) : undefined;
+  const monster = monsterId !== undefined ? monstersById.get(monsterId) : undefined;
   const effective = effectivePrints(formation, activePlayer.id, context);
   const generalNote = exactRuneNote(formation, activePlayer.id, null);
 
@@ -2081,10 +2099,10 @@ function PrintsSheet({
                   }`}
                 >
                   <span className="flex -space-x-1.5">
-                    {target.monsterIds.map((id) => {
+                    {target.monsterIds.map((id, i) => {
                       const m = monstersById.get(id);
                       return m ? (
-                        <MonsterIcon key={id} monster={m} sizeClass="h-6 w-6 rounded-md" />
+                        <MonsterIcon key={i} monster={m} sizeClass="h-6 w-6 rounded-md" />
                       ) : null;
                     })}
                   </span>
@@ -2109,11 +2127,11 @@ function PrintsSheet({
       <div className="mt-4 grid grid-cols-3 gap-2" role="group" aria-label="Escolher monstro">
         {formation.monsterIds.map((id, i) => {
           const m = monstersById.get(id);
-          if (!m) return null;
+          if (!m || m.id === ANY_MONSTER.id) return null;
           const count = printCountFor(formation, activePlayer.id, i, context);
           return (
             <button
-              key={id}
+              key={i}
               type="button"
               aria-pressed={position === i}
               aria-label={`Prints de ${m.name} (${count} de 8)`}
@@ -2630,9 +2648,9 @@ function TargetsSheet({
                   className="h-5 w-5 shrink-0 accent-[var(--accent)]"
                 />
                 <span className="flex -space-x-1.5">
-                  {d.monsterIds.map((id) => {
+                  {d.monsterIds.map((id, i) => {
                     const m = monstersById.get(id);
-                    return m ? <MonsterIcon key={id} monster={m} sizeClass="h-10 w-10" /> : null;
+                    return m ? <MonsterIcon key={i} monster={m} sizeClass="h-10 w-10" /> : null;
                   })}
                 </span>
                 <span className="min-w-0 flex-1 truncate font-display text-lg font-bold">

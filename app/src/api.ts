@@ -82,6 +82,21 @@ export interface Monster {
   leaderIconUrl?: string | null;
 }
 
+/**
+ * Posição livre da formação ("qualquer monstro"). Fica gravada como id 0 em
+ * `monsterIds` e pode se repetir; não faz parte do catálogo.
+ */
+export const ANY_MONSTER: Monster = {
+  id: 0,
+  name: "Qualquer",
+  family: "",
+  element: "Any",
+  stars: 0,
+  archetype: "",
+  iconUrl: null,
+  leaderSkill: null,
+};
+
 interface DbPlayer { id: number; name: string; createdAt: string }
 interface DbFormation {
   id: number;
@@ -387,9 +402,11 @@ function playerNameKey(name: string): string {
 
 function validateMonsterIds(monsters: Monster[], ids: number[]): void {
   if (ids.length !== 3) throw new Error("Escolha os 3 monstros da formação.");
-  if (new Set(ids).size !== 3) throw new Error("Os 3 monstros precisam ser diferentes.");
+  const chosen = ids.filter((id) => id !== ANY_MONSTER.id);
+  if (chosen.length === 0) throw new Error("Escolha pelo menos 1 monstro; os outros podem ser “qualquer monstro”.");
+  if (new Set(chosen).size !== chosen.length) throw new Error("Os monstros escolhidos precisam ser diferentes.");
   const known = new Set(monsters.map((m) => m.id));
-  if (ids.some((id) => !known.has(id))) {
+  if (chosen.some((id) => !known.has(id))) {
     throw new Error("Um dos monstros não está no catálogo do swgt.io.");
   }
 }
