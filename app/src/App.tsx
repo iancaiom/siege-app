@@ -25,7 +25,16 @@ import {
   X,
   Settings as SettingsIcon,
 } from "lucide-react";
-import { ANY_MONSTER, api, vsIconBoxes, type ApiResponse, type IconBox, type Settings } from "./api";
+import {
+  ANY_MONSTER,
+  api,
+  vsIconBoxes,
+  type ApiResponse,
+  type IconBox,
+  type Settings,
+  type SlotRule,
+  type SlotRules,
+} from "./api";
 import { SettingsSheet } from "./SettingsSheet";
 
 type State = ApiResponse<typeof api, "getState">;
@@ -151,6 +160,23 @@ type PrintSlot = (typeof PRINT_SLOTS)[number]["slot"];
 function elementInfo(element: string) {
   if (element === ANY_MONSTER.element) return { key: element, label: "monstro", color: "#94a3b8" };
   return ELEMENTS.find((e) => e.key === element) ?? ELEMENTS[0];
+}
+
+/** "Riley · Qualquer (exceto Actaeon) · Lamiella" */
+function monsterNames(
+  f: Pick<Formation, "monsterIds" | "slotRules">,
+  monstersById: Map<number, Monster>,
+  separator = " · ",
+): string {
+  const name = (id: number) => monstersById.get(id)?.name ?? "?";
+  return f.monsterIds
+    .map((id, i) => {
+      const except = f.slotRules[i]?.exceptIds ?? [];
+      if (except.length === 0) return name(id);
+      const more = except.length > 2 ? ` +${except.length - 2}` : "";
+      return `${name(id)} (exceto ${except.slice(0, 2).map(name).join(", ")}${more})`;
+    })
+    .join(separator);
 }
 
 function normalize(s: string): string {
@@ -419,12 +445,13 @@ export function App() {
       .flatMap((tid) => data?.formations.find((x) => x.id === tid)?.monsterIds ?? [])
       .map((id) => monstersById.get(id)?.name ?? "")
       .join(" ");
+    const slotNotes = f.slotRules.map((rule) => rule?.note ?? "").join(" ");
     const runeText = f.runeNotes.map((n) => n.notes).join(" ");
     const creator =
       f.createdByPlayerId !== null
         ? playersById.get(f.createdByPlayerId)?.name ?? ""
         : "";
-    return normalize(`${names} ${targetNames} ${f.notes} ${runeText} ${creator}`).includes(q);
+    return normalize(`${names} ${targetNames} ${f.notes} ${slotNotes} ${runeText} ${creator}`).includes(q);
   };
 
   const q = normalize(search);
@@ -439,7 +466,7 @@ export function App() {
     : undefined;
 
   const formationTitle = (f: Formation) =>
-    f.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ");
+    monsterNames(f, monstersById);
 
   return (
     <div className="flex h-dvh-safe flex-col bg-[var(--bg)] text-[var(--text)]">
@@ -1013,6 +1040,7 @@ function FormationCard({
     formation.createdByPlayerId !== null
       ? playersById.get(formation.createdByPlayerId)
       : undefined;
+  const [openSlot, setOpenSlot] = useState<SlotRule | null>(null);
   const ownPrints = activePlayer
     ? formation.prints.filter((pr) => pr.playerId === activePlayer.id)
     : [];
@@ -1043,6 +1071,7 @@ function FormationCard({
           const el = elementInfo(monster.element);
           const isLeader = position === 0;
           const isAny = monster.id === ANY_MONSTER.id;
+          const rule = formation.slotRules[position] ?? null;
           return (
             <div
               key={position}
@@ -1057,11 +1086,20 @@ function FormationCard({
                   <Crown size={11} aria-hidden /> LÍDER
                 </span>
               )}
+              {rule && (
+                <ExceptionIcons exceptIds={rule.exceptIds} monstersById={monstersById} below={isLeader} />
+              )}
               <button
                 type="button"
-                aria-label={isAny ? "Qualquer monstro" : `Ver habilidades de ${monster.name}`}
-                disabled={isAny}
-                onClick={() => onMonster(monster.id)}
+                aria-label={
+                  !isAny
+                    ? `Ver habilidades de ${monster.name}`
+                    : rule
+                      ? "Qualquer monstro: ver exceções e observação"
+                      : "Qualquer monstro"
+                }
+                disabled={isAny && !rule}
+                onClick={() => (isAny ? setOpenSlot(rule) : onMonster(monster.id))}
                 className="mt-1 flex w-full flex-col items-center gap-1"
               >
                 <MonsterIcon monster={monster} sizeClass="h-[4.5rem] w-[4.5rem] sm:h-20 sm:w-20" />
@@ -1072,6 +1110,11 @@ function FormationCard({
                   {el.label}
                   <Stars count={monster.stars} />
                 </span>
+                {rule?.note && (
+                  <span className="line-clamp-3 w-full break-words text-[11px] leading-tight text-[var(--dim)]">
+                    {rule.note}
+                  </span>
+                )}
               </button>
               {!isAny && (
                 <button
@@ -1097,6 +1140,15 @@ function FormationCard({
         })}
       </div>
 
+      {openSlot && (
+        <AnySlotDetail
+          rule={openSlot}
+          monstersById={monstersById}
+          onMonster={onMonster}
+          onClose={() => setOpenSlot(null)}
+        />
+      )}
+
       {formation.kind === "counter" && (
         <div className="mt-3">
           <p className="flex items-center gap-1 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
@@ -1110,7 +1162,7 @@ function FormationCard({
               <button
                 key={t.id}
                 type="button"
-                aria-label={`Filtrar counters contra ${t.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(", ")}`}
+                aria-label={`Filtrar counters contra ${monsterNames(t, monstersById, ", ")}`}
                 onClick={() => onFilterTarget?.(t.id)}
                 className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface2)] py-1 pl-1 pr-2.5 text-xs font-semibold"
               >
@@ -1122,7 +1174,7 @@ function FormationCard({
                     ) : null;
                   })}
                 </span>
-                {t.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ")}
+                {monsterNames(t, monstersById)}
               </button>
             ))}
           </div>
@@ -1268,7 +1320,11 @@ function SlotPickerBox({
   isLeader,
   onClick,
   label,
+  exceptIds,
+  monstersById,
 }: {
+  exceptIds: number[];
+  monstersById: Map<number, Monster>;
   monster: Monster | null;
   isLeader: boolean;
   onClick: () => void;
@@ -1290,6 +1346,9 @@ function SlotPickerBox({
           <span className="absolute -top-2 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 font-display text-[11px] font-bold tracking-wider text-[var(--on-accent)]">
             <Crown size={11} aria-hidden /> LÍDER
           </span>
+        )}
+        {monster?.id === ANY_MONSTER.id && (
+          <ExceptionIcons exceptIds={exceptIds} monstersById={monstersById} below={isLeader} />
         )}
         {monster ? (
           <>
@@ -1316,6 +1375,149 @@ function SlotPickerBox({
         )}
       </button>
     </div>
+  );
+}
+
+/** Exceções do slot livre: ícones pequenos flutuando no topo da caixinha. */
+function ExceptionIcons({
+  exceptIds,
+  monstersById,
+  below,
+}: {
+  exceptIds: number[];
+  monstersById: Map<number, Monster>;
+  /** Desce um pouco para não cobrir o selo de líder. */
+  below: boolean;
+}) {
+  if (exceptIds.length === 0) return null;
+  const monsters = exceptIds.map((id) => monstersById.get(id)).filter((m): m is Monster => Boolean(m));
+  const shown = monsters.length > 3 ? monsters.slice(0, 2) : monsters;
+  return (
+    <span
+      role="img"
+      aria-label={`Exceto ${monsters.map((m) => m.name).join(", ")}`}
+      className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center gap-0.5 ${below ? "top-3" : "-top-2.5"}`}
+    >
+      {shown.map((m) => (
+        <span key={m.id} className="relative block rounded-lg bg-[var(--surface)] p-0.5 shadow-md">
+          <MonsterIcon monster={m} sizeClass="h-7 w-7" />
+          <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--danger)] text-white">
+            <X size={10} strokeWidth={4} aria-hidden />
+          </span>
+        </span>
+      ))}
+      {monsters.length > shown.length && (
+        <span className="flex h-8 min-w-8 items-center justify-center rounded-lg bg-[var(--danger)] px-1 text-xs font-bold text-white shadow-md">
+          +{monsters.length - shown.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Quadro de um slot "qualquer monstro" no formulário: exceções + observação. */
+function AnySlotEditor({
+  position,
+  rule,
+  monstersById,
+  onChange,
+  onAddExceptions,
+}: {
+  position: number;
+  rule: SlotRule;
+  monstersById: Map<number, Monster>;
+  onChange: (rule: SlotRule) => void;
+  onAddExceptions: () => void;
+}) {
+  const slotName = position === 0 ? "Líder" : `${position + 1}º monstro`;
+  return (
+    <section
+      aria-label={`Slot livre: ${slotName}`}
+      className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface2)]/50 p-3"
+    >
+      <h3 className="font-display text-sm font-bold">{slotName}: qualquer monstro</h3>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <span className="text-xs font-bold tracking-wide text-[var(--danger)]">EXCEÇÕES</span>
+        {rule.exceptIds.map((id) => {
+          const m = monstersById.get(id);
+          if (!m) return null;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-label={`Remover exceção ${m.name}`}
+              onClick={() => onChange({ ...rule, exceptIds: rule.exceptIds.filter((x) => x !== id) })}
+              className="flex items-center gap-1 rounded-full bg-[var(--surface)] py-0.5 pl-0.5 pr-2 text-xs font-semibold"
+            >
+              <MonsterIcon monster={m} sizeClass="h-6 w-6" />
+              {m.name}
+              <X size={12} className="text-[var(--danger)]" aria-hidden />
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={onAddExceptions}
+          className="flex items-center gap-1 rounded-full border border-dashed border-[var(--border)] px-2.5 py-1 text-xs font-bold"
+        >
+          <Plus size={12} aria-hidden /> Adicionar exceções
+        </button>
+      </div>
+      <textarea
+        aria-label={`Observação do slot: ${slotName}`}
+        value={rule.note}
+        onChange={(e) => onChange({ ...rule, note: e.target.value })}
+        rows={1}
+        placeholder="Observação só deste slot (opcional)"
+        className="mt-2 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+      />
+    </section>
+  );
+}
+
+/** Lista completa das exceções e a observação de um slot livre já cadastrado. */
+function AnySlotDetail({
+  rule,
+  monstersById,
+  onMonster,
+  onClose,
+}: {
+  rule: SlotRule;
+  monstersById: Map<number, Monster>;
+  onMonster: (id: number) => void;
+  onClose: () => void;
+}) {
+  return (
+    <SheetShell title="QUALQUER MONSTRO" onClose={onClose}>
+      {rule.exceptIds.length > 0 && (
+        <>
+          <h3 className="font-display text-base font-bold text-[var(--danger)]">EXCEÇÕES</h3>
+          <div className="mt-2 grid grid-cols-4 gap-2 sm:grid-cols-6">
+            {rule.exceptIds.map((id) => {
+              const m = monstersById.get(id);
+              return m ? (
+                <button
+                  key={id}
+                  type="button"
+                  aria-label={`Ver habilidades de ${m.name}`}
+                  onClick={() => onMonster(id)}
+                  className="flex flex-col items-center gap-1 rounded-2xl bg-[var(--surface2)]/70 p-1.5"
+                >
+                  <MonsterIcon monster={m} sizeClass="h-14 w-14" />
+                  <span className="w-full truncate text-center font-display text-[13px] font-bold">{m.name}</span>
+                </button>
+              ) : null;
+            })}
+          </div>
+        </>
+      )}
+      {rule.note && (
+        <>
+          <h3 className="mt-4 font-display text-base font-bold">Observação deste slot</h3>
+          <p className="mt-1 whitespace-pre-wrap text-sm">{rule.note}</p>
+        </>
+      )}
+    </SheetShell>
   );
 }
 
@@ -1354,9 +1556,12 @@ function MonsterPicker({
   onPick,
   onClose,
   onMonsterDetail,
+  exceptions,
 }: {
   monsters: Monster[];
   excludedIds: number[];
+  /** Modo exceções: cada toque marca/desmarca e a tela só fecha em "Concluir". */
+  exceptions?: number[];
   onPick: (monster: Monster) => void;
   onClose: () => void;
   onMonsterDetail: (id: number) => void;
@@ -1390,7 +1595,7 @@ function MonsterPicker({
   const shown = filtered.slice(0, 400);
 
   return (
-    <SheetShell title="ESCOLHER MONSTRO" onClose={onClose} zIndex={50}>
+    <SheetShell title={exceptions ? "ESCOLHER EXCEÇÕES" : "ESCOLHER MONSTRO"} onClose={onClose} zIndex={50}>
       <div className="relative">
         <Search
           size={18}
@@ -1473,18 +1678,20 @@ function MonsterPicker({
         ))}
       </div>
 
-      <button
-        type="button"
-        aria-label="Qualquer monstro: deixar esta posição livre"
-        onClick={() => onPick(ANY_MONSTER)}
-        className="mt-3 flex w-full items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)]/60 p-2 text-left"
-      >
-        <MonsterIcon monster={ANY_MONSTER} sizeClass="h-11 w-11 shrink-0" />
-        <span>
-          <span className="block font-display text-base font-bold leading-tight">Qualquer monstro</span>
-          <span className="block text-xs text-[var(--dim)]">Deixa esta posição livre na formação</span>
-        </span>
-      </button>
+      {!exceptions && (
+        <button
+          type="button"
+          aria-label="Qualquer monstro: deixar esta posição livre"
+          onClick={() => onPick(ANY_MONSTER)}
+          className="mt-3 flex w-full items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)]/60 p-2 text-left"
+        >
+          <MonsterIcon monster={ANY_MONSTER} sizeClass="h-11 w-11 shrink-0" />
+          <span>
+            <span className="block font-display text-base font-bold leading-tight">Qualquer monstro</span>
+            <span className="block text-xs text-[var(--dim)]">Deixa esta posição livre na formação</span>
+          </span>
+        </button>
+      )}
 
       {monsters.length === 0 ? (
         <p className="py-10 text-center text-sm text-[var(--dim)]">
@@ -1501,14 +1708,20 @@ function MonsterPicker({
           <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6">
             {shown.map((m) => {
               const excluded = excludedIds.includes(m.id);
+              const marked = exceptions?.includes(m.id) ?? false;
               return (
                 <div key={m.id} className={`relative ${excluded ? "opacity-35" : ""}`}>
                   <button
                     type="button"
                     disabled={excluded}
-                    aria-label={`Escolher ${m.name} (${elementInfo(m.element).label})`}
+                    aria-label={`${exceptions ? "Exceto" : "Escolher"} ${m.name} (${elementInfo(m.element).label})`}
+                    aria-pressed={exceptions ? marked : undefined}
                     onClick={() => onPick(m)}
-                    className="flex w-full flex-col items-center gap-1 rounded-2xl bg-[var(--surface2)]/70 p-1.5"
+                    className={`flex w-full flex-col items-center gap-1 rounded-2xl p-1.5 ${
+                      marked
+                        ? "bg-[var(--danger)]/20 shadow-[inset_0_0_0_2px_var(--danger)]"
+                        : "bg-[var(--surface2)]/70"
+                    }`}
                   >
                     <MonsterIcon monster={m} sizeClass="h-14 w-14" />
                     <span className="w-full truncate text-center font-display text-[13px] font-bold leading-tight">
@@ -1535,9 +1748,20 @@ function MonsterPicker({
           )}
         </>
       )}
+      {exceptions && (
+        <button
+          type="button"
+          onClick={onClose}
+          className="sticky bottom-0 mt-4 w-full rounded-2xl bg-[var(--accent)] py-3 font-display text-lg font-bold text-[var(--on-accent)] shadow-lg"
+        >
+          CONCLUIR ({exceptions.length} {exceptions.length === 1 ? "exceção" : "exceções"})
+        </button>
+      )}
     </SheetShell>
   );
 }
+
+const EMPTY_RULE: SlotRule = { exceptIds: [], note: "" };
 
 function FormationForm({
   kind,
@@ -1566,12 +1790,23 @@ function FormationForm({
   const [slots, setSlots] = useState<(number | null)[]>(
     editing ? [...editing.monsterIds] : [null, null, null],
   );
+  const [rules, setRules] = useState<SlotRules>(editing?.slotRules ?? [null, null, null]);
   const [cropPreviews, setCropPreviews] = useState<string[]>(["", "", ""]);
   const [notes, setNotes] = useState(editing?.notes ?? "");
   const [selectedTargets, setSelectedTargets] = useState<number[]>(presetTargets);
   const [showNewTarget, setShowNewTarget] = useState(false);
   const [targetSlots, setTargetSlots] = useState<(number | null)[]>([null, null, null]);
-  const [picker, setPicker] = useState<{ scope: "main" | "target"; position: number } | null>(null);
+  const [targetRules, setTargetRules] = useState<SlotRules>([null, null, null]);
+  const [picker, setPicker] = useState<{
+    scope: "main" | "target";
+    position: number;
+    exceptions?: boolean;
+  } | null>(null);
+  const setRule = (scope: "main" | "target", position: number, rule: SlotRule) =>
+    (scope === "main" ? setRules : setTargetRules)((prev) =>
+      prev.map((r, i) => (i === position ? rule : r)),
+    );
+  const pickerRule = (picker && (picker.scope === "main" ? rules : targetRules)[picker.position]) ?? EMPTY_RULE;
   const [printImage, setPrintImage] = useState<CompressedImage | null>(null);
   const [attaching, setAttaching] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1613,7 +1848,7 @@ function FormationForm({
     setSaving(true);
     try {
       if (editing) {
-        await api.updateFormation({ id: editing.id, monsterIds, notes });
+        await api.updateFormation({ id: editing.id, monsterIds, slotRules: rules, notes });
         await queryClient.invalidateQueries({ queryKey: ["state"] });
         onSaved(false);
         return;
@@ -1628,6 +1863,7 @@ function FormationForm({
         const created = await api.createFormation({
           kind: "defense",
           monsterIds: targetSlots as number[],
+          slotRules: targetRules,
           notes: "",
           targetDefenseIds: [],
           createdByPlayerId: activePlayer?.id ?? null,
@@ -1642,6 +1878,7 @@ function FormationForm({
       const result = await api.createFormation({
         kind,
         monsterIds,
+        slotRules: rules,
         notes,
         targetDefenseIds: kind === "counter" ? targets : [],
         createdByPlayerId: activePlayer?.id ?? null,
@@ -1744,11 +1981,13 @@ function FormationForm({
           ))}
         </div>
       )}
-      <div className="grid grid-cols-3 gap-2 pt-2">
+      <div className="grid grid-cols-3 gap-2 pt-5">
         {slots.map((monsterId, position) => (
           <SlotPickerBox
             key={position}
             monster={monsterId !== null ? monstersById.get(monsterId) ?? null : null}
+            exceptIds={rules[position]?.exceptIds ?? []}
+            monstersById={monstersById}
             isLeader={position === 0}
             label={
               position === 0
@@ -1759,6 +1998,19 @@ function FormationForm({
           />
         ))}
       </div>
+      {slots.map(
+        (monsterId, position) =>
+          monsterId === ANY_MONSTER.id && (
+            <AnySlotEditor
+              key={position}
+              position={position}
+              rule={rules[position] ?? EMPTY_RULE}
+              monstersById={monstersById}
+              onChange={(rule) => setRule("main", position, rule)}
+              onAddExceptions={() => setPicker({ scope: "main", position, exceptions: true })}
+            />
+          ),
+      )}
       <p className="mt-2 text-center text-xs text-[var(--dim)]">
         Confira os 3 monstros antes de salvar. Só a posição do líder (esquerda)
         importa — trocar o 2º e o 3º de lugar é a mesma formação.
@@ -1789,7 +2041,7 @@ function FormationForm({
                     <input
                       type="checkbox"
                       checked={checked}
-                      aria-label={`Defesa alvo ${d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(", ")}`}
+                      aria-label={`Defesa alvo ${monsterNames(d, monstersById, ", ")}`}
                       onChange={(e) =>
                         setSelectedTargets((prev) =>
                           e.target.checked ? [...prev, d.id] : prev.filter((x) => x !== d.id),
@@ -1804,7 +2056,7 @@ function FormationForm({
                       })}
                     </span>
                     <span className="min-w-0 flex-1 truncate font-display font-bold">
-                      {d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ")}
+                      {monsterNames(d, monstersById)}
                     </span>
                   </label>
                 );
@@ -1826,11 +2078,13 @@ function FormationForm({
               <p className="mb-2 text-xs text-[var(--dim)]">
                 A defesa inimiga que esse counter enfrenta (líder à esquerda):
               </p>
-              <div className="grid grid-cols-3 gap-2 pt-1">
+              <div className="grid grid-cols-3 gap-2 pt-4">
                 {targetSlots.map((monsterId, position) => (
                   <SlotPickerBox
                     key={position}
                     monster={monsterId !== null ? monstersById.get(monsterId) ?? null : null}
+                    exceptIds={targetRules[position]?.exceptIds ?? []}
+                    monstersById={monstersById}
                     isLeader={position === 0}
                     label={
                       position === 0
@@ -1841,6 +2095,19 @@ function FormationForm({
                   />
                 ))}
               </div>
+              {targetSlots.map(
+                (monsterId, position) =>
+                  monsterId === ANY_MONSTER.id && (
+                    <AnySlotEditor
+                      key={position}
+                      position={position}
+                      rule={targetRules[position] ?? EMPTY_RULE}
+                      monstersById={monstersById}
+                      onChange={(rule) => setRule("target", position, rule)}
+                      onAddExceptions={() => setPicker({ scope: "target", position, exceptions: true })}
+                    />
+                  ),
+              )}
             </div>
           )}
         </section>
@@ -1889,10 +2156,22 @@ function FormationForm({
       {picker && (
         <MonsterPicker
           monsters={monsters}
-          excludedIds={pickerExcluded}
+          key={picker.exceptions ? "exceptions" : "slot"}
+          excludedIds={picker.exceptions ? [] : pickerExcluded}
+          exceptions={picker.exceptions ? pickerRule.exceptIds : undefined}
           onClose={() => setPicker(null)}
           onMonsterDetail={onMonsterDetail}
           onPick={(monster) => {
+            if (picker.exceptions) {
+              const { exceptIds } = pickerRule;
+              setRule(picker.scope, picker.position, {
+                ...pickerRule,
+                exceptIds: exceptIds.includes(monster.id)
+                  ? exceptIds.filter((id) => id !== monster.id)
+                  : [...exceptIds, monster.id],
+              });
+              return;
+            }
             if (picker.scope === "main") {
               setSlots((prev) => prev.map((s, i) => (i === picker.position ? monster.id : s)));
             } else {
@@ -1967,7 +2246,7 @@ function PrintsSheet({
   const contextTarget =
     context !== null ? targets.find((t) => t.id === context) : undefined;
   const formationNames = (f: Formation) =>
-    f.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ");
+    monsterNames(f, monstersById);
   const monsterId = formation.monsterIds[position];
   const monster = monsterId !== undefined ? monstersById.get(monsterId) : undefined;
   const effective = effectivePrints(formation, activePlayer.id, context);
@@ -2639,7 +2918,7 @@ function TargetsSheet({
                 <input
                   type="checkbox"
                   checked={checked}
-                  aria-label={`Defesa alvo ${d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(", ")}`}
+                  aria-label={`Defesa alvo ${monsterNames(d, monstersById, ", ")}`}
                   onChange={(e) =>
                     setSelected((prev) =>
                       e.target.checked ? [...prev, d.id] : prev.filter((x) => x !== d.id),
@@ -2654,7 +2933,7 @@ function TargetsSheet({
                   })}
                 </span>
                 <span className="min-w-0 flex-1 truncate font-display text-lg font-bold">
-                  {d.monsterIds.map((id) => monstersById.get(id)?.name ?? "?").join(" · ")}
+                  {monsterNames(d, monstersById)}
                 </span>
                 {(() => {
                   const specific = counter.prints.filter(

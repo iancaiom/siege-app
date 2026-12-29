@@ -97,11 +97,32 @@ export const ANY_MONSTER: Monster = {
   leaderSkill: null,
 };
 
+/** Regras de uma posição "qualquer monstro": quem não serve e uma observação. */
+export interface SlotRule {
+  exceptIds: number[];
+  note: string;
+}
+
+/** Uma entrada por posição; null se o monstro é fixo ou não há regra. */
+export type SlotRules = (SlotRule | null)[];
+
+/** Só posições livres têm regra; descarta as vazias e as que sobraram de edições. */
+export function cleanSlotRules(monsterIds: number[], rules?: SlotRules): SlotRules {
+  return monsterIds.map((id, i) => {
+    const rule = rules?.[i];
+    if (id !== ANY_MONSTER.id || !rule) return null;
+    const exceptIds = [...new Set(rule.exceptIds)];
+    const note = rule.note.trim();
+    return exceptIds.length || note ? { exceptIds, note } : null;
+  });
+}
+
 interface DbPlayer { id: number; name: string; createdAt: string }
 interface DbFormation {
   id: number;
   kind: "defense" | "counter";
   monsterIds: number[];
+  slotRules?: SlotRules;
   notes: string;
   createdAt: string;
   createdByPlayerId: number | null;
@@ -155,6 +176,7 @@ export interface State {
     id: number;
     kind: "defense" | "counter";
     monsterIds: number[];
+    slotRules: SlotRules;
     notes: string;
     createdAt: string;
     createdByPlayerId: number | null;
@@ -386,10 +408,13 @@ async function printUrl(settings: Settings, path: string): Promise<string> {
   return url;
 }
 
-function canonicalKey(ids: number[]): string {
-  const [leader = 0, a = 0, b = 0] = ids;
-  const rest = [a, b].sort((x, y) => x - y);
-  return `${leader}|${rest[0]}|${rest[1]}`;
+/** Identidade da formação: ignora a ordem do 2º/3º; exceções diferentes = outra formação. */
+function canonicalKey(f: { monsterIds: number[]; slotRules?: SlotRules }): string {
+  const rules = cleanSlotRules(f.monsterIds, f.slotRules);
+  const [leader = "", ...rest] = f.monsterIds.map((id, i) =>
+    [id, ...(rules[i]?.exceptIds ?? []).sort((a, b) => a - b)].join("!"),
+  );
+  return [leader, ...rest.sort()].join("|");
 }
 
 function playerNameKey(name: string): string {
@@ -451,6 +476,7 @@ export const api = {
           id: f.id,
           kind: f.kind,
           monsterIds: f.monsterIds,
+          slotRules: cleanSlotRules(f.monsterIds, f.slotRules),
           notes: f.notes,
           createdAt: f.createdAt,
           createdByPlayerId: f.createdByPlayerId,
@@ -524,6 +550,7 @@ export const api = {
   async createFormation(args: {
     kind: "defense" | "counter";
     monsterIds: number[];
+    slotRules: SlotRules;
     notes: string;
     targetDefenseIds: number[];
     createdByPlayerId: number | null;
@@ -534,9 +561,9 @@ export const api = {
     const result = await mutateDb(
       `Cadastrar ${args.kind === "defense" ? "defesa" : "counter"} no app de Siege`,
       (db) => {
-        const key = canonicalKey(args.monsterIds);
+        const key = canonicalKey(args);
         const existing = db.formations.find(
-          (f) => f.kind === args.kind && canonicalKey(f.monsterIds) === key,
+          (f) => f.kind === args.kind && canonicalKey(f) === key,
         );
         if (existing) {
           if (args.kind === "counter") {
@@ -557,6 +584,7 @@ export const api = {
           id: db.nextFormationId++,
           kind: args.kind,
           monsterIds: args.monsterIds,
+          slotRules: cleanSlotRules(args.monsterIds, args.slotRules),
           notes: args.notes,
           createdAt: new Date().toISOString(),
           createdByPlayerId: args.createdByPlayerId,
@@ -584,19 +612,20 @@ export const api = {
   },
 
   async updateFormation(args: {
-    id: number; monsterIds: number[]; notes: string;
+    id: number; monsterIds: number[]; slotRules: SlotRules; notes: string;
   }): Promise<{ ok: boolean }> {
     const monsters = await loadCatalog();
     validateMonsterIds(monsters, args.monsterIds);
     await mutateDb(`Editar formação ${args.id}`, (db) => {
       const formation = db.formations.find((f) => f.id === args.id);
       if (!formation) throw new Error("Formação não encontrada.");
-      const key = canonicalKey(args.monsterIds);
+      const key = canonicalKey(args);
       const clash = db.formations.find(
-        (f) => f.id !== args.id && f.kind === formation.kind && canonicalKey(f.monsterIds) === key,
+        (f) => f.id !== args.id && f.kind === formation.kind && canonicalKey(f) === key,
       );
       if (clash) throw new Error("Já existe uma formação igual (trocar 2º/3º não cria outra).");
       formation.monsterIds = args.monsterIds;
+      formation.slotRules = cleanSlotRules(args.monsterIds, args.slotRules);
       formation.notes = args.notes;
     });
     return { ok: true };
