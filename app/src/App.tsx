@@ -1087,7 +1087,7 @@ function FormationCard({
                 </span>
               )}
               {rule && (
-                <ExceptionIcons exceptIds={rule.exceptIds} monstersById={monstersById} below={isLeader} />
+                <ExceptionIcons exceptIds={rule.exceptIds} monstersById={monstersById} below={isLeader} small />
               )}
               <button
                 type="button"
@@ -1100,9 +1100,9 @@ function FormationCard({
                 }
                 disabled={isAny && !rule}
                 onClick={() => (isAny ? setOpenSlot(rule) : onMonster(monster.id))}
-                className="mt-1 flex w-full flex-col items-center gap-1"
+                className="mt-2.5 flex w-full flex-col items-center gap-1"
               >
-                <MonsterIcon monster={monster} sizeClass="h-[4.5rem] w-[4.5rem] sm:h-20 sm:w-20" />
+                <MonsterIcon monster={monster} sizeClass="h-9 w-9 sm:h-10 sm:w-10" />
                 <span className="w-full truncate font-display text-base font-bold leading-tight">
                   {monster.name}
                 </span>
@@ -1383,11 +1383,14 @@ function ExceptionIcons({
   exceptIds,
   monstersById,
   below,
+  small = false,
 }: {
   exceptIds: number[];
   monstersById: Map<number, Monster>;
   /** Desce um pouco para não cobrir o selo de líder. */
   below: boolean;
+  /** Versão dos cards, onde o ícone do monstro é menor. */
+  small?: boolean;
 }) {
   if (exceptIds.length === 0) return null;
   const monsters = exceptIds.map((id) => monstersById.get(id)).filter((m): m is Monster => Boolean(m));
@@ -1400,14 +1403,14 @@ function ExceptionIcons({
     >
       {shown.map((m) => (
         <span key={m.id} className="relative block rounded-lg bg-[var(--surface)] p-0.5 shadow-md">
-          <MonsterIcon monster={m} sizeClass="h-7 w-7" />
-          <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-[var(--danger)] text-white">
-            <X size={10} strokeWidth={4} aria-hidden />
+          <MonsterIcon monster={m} sizeClass={small ? "h-[1.125rem] w-[1.125rem] !rounded-md" : "h-7 w-7"} />
+          <span className={`absolute -right-1 -top-1 flex items-center justify-center rounded-full bg-[var(--danger)] text-white ${small ? "h-2.5 w-2.5" : "h-3.5 w-3.5"}`}>
+            <X size={small ? 8 : 10} strokeWidth={4} aria-hidden />
           </span>
         </span>
       ))}
       {monsters.length > shown.length && (
-        <span className="flex h-8 min-w-8 items-center justify-center rounded-lg bg-[var(--danger)] px-1 text-xs font-bold text-white shadow-md">
+        <span className={`flex items-center justify-center rounded-lg bg-[var(--danger)] px-1 text-xs font-bold text-white shadow-md ${small ? "h-[1.375rem] min-w-[1.375rem]" : "h-8 min-w-8"}`}>
           +{monsters.length - shown.length}
         </span>
       )}
