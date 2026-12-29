@@ -9,6 +9,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyMultiplierFixes } from "./multiplier-fixes.mjs";
 
 const CATALOG_URL = "https://swgt.io/controllers/tools/monsterCatalog?displayAs=GRID";
 const CDN = "https://do9d4mpqk497d.cloudfront.net/common/images";
@@ -145,6 +146,7 @@ if (withSkills) {
     }
   }
   await Promise.all(Array.from({ length: 4 }, worker));
+  for (const warning of applyMultiplierFixes(monsters)) console.warn(warning);
   if (failed.length) console.warn(`Sem atualizar (${failed.length}):\n${failed.join("\n")}`);
 }
 

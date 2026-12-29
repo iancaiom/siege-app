@@ -61,6 +61,8 @@ export interface Skill {
   /** Fórmula do swgt.io, ex.: "1.8*{ATK} + 2.7*{DEF}"; null se não causa dano. */
   multiplier?: string | null;
   scalesWith?: string | null;
+  /** Ressalva sobre a fórmula (ver scripts/multiplier-fixes.mjs). */
+  multiplierNote?: string;
 }
 
 export interface Monster {

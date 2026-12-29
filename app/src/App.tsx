@@ -2706,6 +2706,9 @@ function MonsterDetail({ monster, onClose }: { monster: Monster; onClose: () => 
                     {skill.scalesWith}
                   </p>
                 )}
+                {skill.multiplierNote && (
+                  <p className="mt-0.5 text-xs italic text-[var(--dim)]">{skill.multiplierNote}</p>
+                )}
                 {skill.levelUps && skill.levelUps.length > 0 && (
                   <div className="mt-2 text-xs">
                     <p className="font-bold">Nível máximo: {skill.levelUps.length + 1}</p>
