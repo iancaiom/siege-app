@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Check, Loader2, X } from "lucide-react";
+import { InviteSection } from "./InviteSection";
 import { api, loadSettings, saveSettings, type Settings } from "./api";
 
 export function SettingsSheet({
@@ -118,6 +119,8 @@ export function SettingsSheet({
           )}
           SALVAR E TESTAR CONEXÃO
         </button>
+
+        <InviteSection />
       </div>
     </div>
   );

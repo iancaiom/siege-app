@@ -24,13 +24,17 @@ const DB_PATH = "data/db.json";
 const BLOCKED_ICON_IDS = new Set([12202]); // Fire Slime: nunca exibir/rebaixar
 const CDN = "https://do9d4mpqk497d.cloudfront.net/common/images";
 
-export function loadSettings(): Settings {
-  const fallback: Settings = {
+export function defaultSettings(): Settings {
+  return {
     owner: "redstar-siege",
     repo: "summoners-war-siege",
     branch: "main",
     token: "",
   };
+}
+
+export function loadSettings(): Settings {
+  const fallback = defaultSettings();
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return fallback;
@@ -174,7 +178,7 @@ function contentsUrl(settings: Settings, path: string): string {
 function ghError(status: number, context: string): Error {
   if (status === 401 || status === 403) {
     return new Error(
-      `${context}: o GitHub recusou o acesso (${status}). Confira o token em Configurações — ele precisa ser fine-grained, só para este repositório, com permissão Contents: Read and write.`,
+      `${context}: o GitHub recusou o acesso (${status}). Confira o token em Configurações — ele precisa ser fine-grained, só para este repositório, com permissão Contents: Read and write. Se você entrou por convite, peça um link novo a quem te convidou.`,
     );
   }
   if (status === 404) {

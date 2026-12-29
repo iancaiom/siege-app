@@ -685,6 +685,9 @@ export function App() {
         {state.error && (
           <div className="py-16 text-center">
             <p className="text-[var(--danger)]">Não consegui carregar suas formações.</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">
+              {state.error instanceof Error ? state.error.message : ""}
+            </p>
             <button
               type="button"
               onClick={() => void state.refetch()}

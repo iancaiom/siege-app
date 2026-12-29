@@ -14,6 +14,10 @@ Abra a engrenagem (Configurações), cole um token do GitHub com permissão
 *Contents: Read and write* só no repositório dos dados e toque em
 "Salvar e testar conexão". O token fica apenas no navegador.
 
+Para a guilda, Configurações → "Convidar jogadores por link" gera um endereço
+com um token compartilhado (use um token separado, limitado ao repositório dos
+dados). Nunca publique esse link aqui.
+
 O cadastro é manual: não há conexão com IA nem identificação automática.
 
 ## Desenvolver
