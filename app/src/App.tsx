@@ -1358,6 +1358,7 @@ function MonsterPicker({
 }) {
   const [search, setSearch] = useState("");
   const [element, setElement] = useState<string>("all");
+  const [stars, setStars] = useState<number | null>(null);
   const [sort, setSort] = useState<MonsterSort>(() => {
     try {
       return localStorage.getItem(MONSTER_SORT_KEY) === "newest" ? "newest" : "name";
@@ -1378,9 +1379,10 @@ function MonsterPicker({
   const filtered = sorted.filter(
     (m) =>
       (element === "all" || m.element === element) &&
+      (stars === null || m.stars === stars) &&
       (!q || normalize(`${m.name} ${m.family}`).includes(q)),
   );
-  const shown = filtered.slice(0, 300);
+  const shown = filtered.slice(0, 400);
 
   return (
     <SheetShell title="ESCOLHER MONSTRO" onClose={onClose} zIndex={50}>
@@ -1429,6 +1431,24 @@ function MonsterPicker({
           </button>
         ))}
       </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrar por estrelas">
+        {[null, 5, 4, 3, 2, 1].map((value) => (
+          <button
+            key={value ?? "all"}
+            type="button"
+            aria-pressed={stars === value}
+            aria-label={value === null ? "Todas as estrelas" : `${value} estrela${value > 1 ? "s" : ""}`}
+            onClick={() => setStars(value)}
+            className={`rounded-full px-3 py-1.5 font-display text-sm font-bold ${
+              stars === value
+                ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                : "bg-[var(--surface2)] text-[var(--dim)]"
+            }`}
+          >
+            {value === null ? "Todas ★" : `${value}★`}
+          </button>
+        ))}
+      </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Ordenar monstros">
         <span className="text-sm text-[var(--dim)]">Ordenar:</span>
         {([["name", "A–Z"], ["newest", "Mais novos"]] as const).map(([value, label]) => (
@@ -1454,7 +1474,9 @@ function MonsterPicker({
         </p>
       ) : filtered.length === 0 ? (
         <p className="py-10 text-center text-sm text-[var(--dim)]">
-          Nenhum monstro com esse nome{element !== "all" ? " nesse elemento" : ""}.
+          {element !== "all" || stars !== null
+            ? "Nenhum monstro com esses filtros."
+            : "Nenhum monstro com esse nome."}
         </p>
       ) : (
         <>
@@ -1490,7 +1512,7 @@ function MonsterPicker({
           </div>
           {filtered.length > shown.length && (
             <p className="mt-3 text-center text-xs text-[var(--dim)]">
-              Mostrando {shown.length} de {filtered.length} — refine a busca ou filtre por elemento.
+              Mostrando {shown.length} de {filtered.length} — refine a busca ou filtre por elemento ou estrelas.
             </p>
           )}
         </>
