@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Camera,
@@ -313,6 +313,7 @@ export function App() {
   const queryClient = useQueryClient();
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
   const [tab, setTab] = useState<Tab>("defense");
+  const mainRef = useRef<HTMLElement>(null);
   const [search, setSearch] = useState("");
   const [targetFilter, setTargetFilter] = useState<number | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -475,6 +476,9 @@ export function App() {
   const formationTitle = (f: Formation) =>
     monsterNames(f, monstersById);
 
+  // Durante a busca, os avisos saem para os resultados subirem ao topo.
+  const searching = tab !== "dupes" && search.trim() !== "";
+
   return (
     <div className="flex h-dvh-safe flex-col bg-[var(--bg)] text-[var(--text)]">
       <header className="z-30 shrink-0 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
@@ -593,7 +597,12 @@ export function App() {
             <input
               aria-label="Buscar por monstro"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                mainRef.current?.scrollTo({ top: 0 });
+              }}
+              enterKeyHint="search"
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               placeholder="Buscar por monstro…"
               className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
             />
@@ -601,7 +610,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto min-h-0 w-full max-w-5xl flex-1 overflow-y-auto px-4 pb-6 pt-4">
+      <main ref={mainRef} className="mx-auto min-h-0 w-full max-w-5xl flex-1 overflow-y-auto px-4 pb-6 pt-4">
         {(syncStatus === "running" || syncStatus === "error") && (
           <div
             role="status"
@@ -630,7 +639,7 @@ export function App() {
           </div>
         )}
 
-        {notice && (
+        {notice && !searching && (
           <div
             role="status"
             className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--accent)] bg-[var(--surface)] px-3 py-2.5 text-sm font-medium"
@@ -648,7 +657,7 @@ export function App() {
           </div>
         )}
 
-        {data && data.storage.readOnly && (
+        {data && data.storage.readOnly && !searching && (
           <div role="status" className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--accent)]/60 bg-[var(--surface)] px-3 py-2.5 text-sm">
             <span className="flex-1">
               {data.storage.message ||
@@ -660,7 +669,7 @@ export function App() {
           </div>
         )}
 
-        {data && !activePlayer && (
+        {data && !activePlayer && !searching && (
           <section className="mb-4 rounded-3xl border border-[var(--accent)]/60 bg-[var(--surface)] p-4">
             <h2 className="flex items-center gap-2 font-display text-lg font-bold">
               <Users size={20} className="text-[var(--accent)]" aria-hidden />
@@ -708,7 +717,7 @@ export function App() {
           </section>
         )}
 
-        {data && activePlayer && (
+        {data && activePlayer && !searching && (
           <div className="mb-4 flex items-center gap-2 text-sm text-[var(--dim)]">
             <PlayerAvatar player={activePlayer} sizeClass="h-6 w-6 text-[11px]" />
             <span className="min-w-0 flex-1">
@@ -848,6 +857,7 @@ export function App() {
           <MonsterBrowser
             monsters={data.monsters}
             verb="Ver dupes de"
+            inPage
             onPick={(monster) => setSheet({ type: "dupes", monsterId: monster.id })}
             onMonsterDetail={setDetailMonsterId}
             badge={(monster) => <DupeSummary votes={data.dupeVotes.filter((v) => v.monsterId === monster.id)} />}
@@ -1334,11 +1344,14 @@ function SheetShell({
   onClose,
   children,
   zIndex = 40,
+  tall = false,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   zIndex?: number;
+  /** Altura fixa: o topo não desce quando o conteúdo diminui (ex.: durante uma busca). */
+  tall?: boolean;
 }) {
   return (
     <div
@@ -1348,7 +1361,7 @@ function SheetShell({
       aria-modal="true"
       aria-label={title}
     >
-      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-t-3xl bg-[var(--surface)] pb-safe shadow-xl sm:rounded-3xl">
+      <div className={`flex max-h-[92dvh] ${tall ? "h-[92dvh]" : ""} w-full max-w-2xl flex-col rounded-t-3xl bg-[var(--surface)] pb-safe shadow-xl sm:rounded-3xl`}>
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
           <h2 className="font-display text-xl font-bold tracking-wide">{title}</h2>
           <button
@@ -1613,6 +1626,7 @@ function MonsterBrowser({
   excludedIds = [],
   markedIds,
   autoFocus = false,
+  inPage = false,
   badge,
   children,
 }: {
@@ -1624,6 +1638,8 @@ function MonsterBrowser({
   excludedIds?: number[];
   markedIds?: number[];
   autoFocus?: boolean;
+  /** Fora de uma janela: ao digitar, a página rola até a busca ficar no topo. */
+  inPage?: boolean;
   badge?: (monster: Monster) => React.ReactNode;
   /** Conteúdo entre os filtros e a grade. */
   children?: React.ReactNode;
@@ -1649,33 +1665,95 @@ function MonsterBrowser({
   };
   const sorted = useMemo(() => sortMonsters(monsters, sort), [monsters, sort]);
   const q = normalize(search);
-  const filtered = sorted.filter(
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [showFilters, setShowFilters] = useState(false);
+  const typing = q !== "";
+  const activeFilters = Number(element !== "all") + Number(stars !== null) + Number(only2A);
+  const clearFilters = () => {
+    setElement("all");
+    setStars(null);
+    setOnly2A(false);
+  };
+
+  // A cada letra, volta para o começo dos resultados com a busca no topo.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const scroller = root?.closest<HTMLElement>(".overflow-y-auto");
+    if (!q || !root || !scroller) return;
+    scroller.scrollTop += root.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  }, [q]);
+
+  /** Nome que começa com o texto, depois palavra do nome, meio do nome e, por fim, família. */
+  const matchRank = (m: Monster) => {
+    const name = normalize(m.name);
+    if (name.startsWith(q)) return 0;
+    if (name.includes(` ${q}`)) return 1;
+    return name.includes(q) ? 2 : 3;
+  };
+  const matches = sorted.filter(
     (m) =>
       (element === "all" || m.element === element) &&
       (stars === null || m.stars === stars) &&
       (!only2A || isSecondAwakened(m.id)) &&
       (!q || normalize(`${m.name} ${m.family}`).includes(q)),
   );
+  const filtered = typing ? [0, 1, 2, 3].flatMap((rank) => matches.filter((m) => matchRank(m) === rank)) : matches;
   const shown = filtered.slice(0, 400);
 
   return (
-    <>
-      <div className="relative">
-        <Search
-          size={18}
-          aria-hidden
-          className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]"
-        />
-        <input
-          aria-label="Buscar monstro pelo nome"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Nome do monstro ou família…"
-          autoFocus={autoFocus}
-          className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-10 pr-3 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
-        />
+    <div ref={rootRef} className={inPage && typing ? "min-h-dvh" : ""}>
+      <div
+        className={`sticky -top-4 z-10 -mx-4 -mt-4 px-4 pb-2 pt-4 ${inPage ? "bg-[var(--bg)]" : "bg-[var(--surface)]"}`}
+      >
+        <div className="relative">
+          <Search
+            size={18}
+            aria-hidden
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]"
+          />
+          <input
+            aria-label="Buscar monstro pelo nome"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            enterKeyHint="search"
+            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+            placeholder="Nome do monstro ou família…"
+            autoFocus={autoFocus}
+            className={`w-full rounded-xl border border-[var(--border)] py-2.5 pl-10 pr-11 text-base outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)] ${inPage ? "bg-[var(--surface)]" : "bg-[var(--bg)]"}`}
+          />
+          {search && (
+            <button
+              type="button"
+              aria-label="Limpar busca"
+              onClick={() => setSearch("")}
+              className="absolute right-1 top-1/2 -translate-y-1/2 rounded-lg p-2.5 text-[var(--dim)]"
+            >
+              <X size={18} aria-hidden />
+            </button>
+          )}
+        </div>
+        {typing && (
+          <div className="mt-2 flex items-center justify-between gap-2 text-sm text-[var(--dim)]">
+            <span role="status">
+              {filtered.length} {filtered.length === 1 ? "monstro" : "monstros"}
+            </span>
+            <button
+              type="button"
+              aria-expanded={showFilters}
+              onClick={() => setShowFilters(!showFilters)}
+              className={`flex items-center gap-1 rounded-full px-3 py-1 font-bold ${
+                activeFilters > 0 ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface2)]"
+              }`}
+            >
+              Filtros{activeFilters > 0 ? ` (${activeFilters})` : ""}
+              <ChevronDown size={14} aria-hidden className={showFilters ? "rotate-180" : ""} />
+            </button>
+          </div>
+        )}
       </div>
-      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar por elemento">
+      {(!typing || showFilters) && (
+        <>
+      <div className="mt-1 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar por elemento">
         <button
           type="button"
           aria-pressed={element === "all"}
@@ -1755,21 +1833,31 @@ function MonsterBrowser({
         ))}
       </div>
 
-      {children}
+        </>
+      )}
+
+      {!typing && children}
 
       {monsters.length === 0 ? (
         <p className="py-10 text-center text-sm text-[var(--dim)]">
           Catálogo de monstros ainda sincronizando com o swgt.io… feche e aguarde alguns segundos.
         </p>
       ) : filtered.length === 0 ? (
-        <p className="py-10 text-center text-sm text-[var(--dim)]">
-          {element !== "all" || stars !== null || only2A
-            ? "Nenhum monstro com esses filtros."
-            : "Nenhum monstro com esse nome."}
-        </p>
+        <div className="py-6 text-center text-sm text-[var(--dim)]">
+          <p>{activeFilters > 0 ? "Nenhum monstro com esses filtros." : "Nenhum monstro com esse nome."}</p>
+          {activeFilters > 0 && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="mt-2 rounded-lg bg-[var(--surface2)] px-3 py-2 font-bold text-[var(--text)]"
+            >
+              Limpar filtros
+            </button>
+          )}
+        </div>
       ) : (
         <>
-          <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6">
+          <div className={`${typing ? "mt-2" : "mt-4"} grid grid-cols-4 gap-2 sm:grid-cols-6`}>
             {shown.map((m) => {
               const excluded = excludedIds.includes(m.id);
               const marked = markedIds?.includes(m.id) ?? false;
@@ -1813,7 +1901,7 @@ function MonsterBrowser({
           )}
         </>
       )}
-    </>
+    </div>
   );
 }
 
@@ -1834,7 +1922,7 @@ function MonsterPicker({
   onMonsterDetail: (id: number) => void;
 }) {
   return (
-    <SheetShell title={exceptions ? "ESCOLHER EXCEÇÕES" : "ESCOLHER MONSTRO"} onClose={onClose} zIndex={50}>
+    <SheetShell title={exceptions ? "ESCOLHER EXCEÇÕES" : "ESCOLHER MONSTRO"} onClose={onClose} zIndex={50} tall>
       <MonsterBrowser
         monsters={monsters}
         verb={exceptions ? "Exceto" : "Escolher"}
