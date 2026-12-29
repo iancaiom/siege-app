@@ -1314,6 +1314,32 @@ function SlotPickerBox({
   );
 }
 
+type MonsterSort = "name" | "newest";
+const MONSTER_SORT_KEY = "siege-monster-sort";
+
+/**
+ * Ordem de lançamento aproximada (maior = mais novo). O swgt.io não informa
+ * datas, mas o número da família no jogo (id sem os 2 últimos dígitos) cresce a
+ * cada lançamento. O Homunculus usa ids 100xxxx fora da sequência; a posição
+ * dele vem da numeração do ícone (0042 e 0044, junto das famílias 212 e 217).
+ */
+function releaseOrder(id: number): number {
+  const family = Math.floor(id / 100);
+  if (family === 10001) return 212.5;
+  if (family === 10002) return 217.5;
+  return family;
+}
+
+function sortMonsters(monsters: Monster[], sort: MonsterSort): Monster[] {
+  const elementIndex = (m: Monster) => ELEMENTS.findIndex((el) => el.key === m.element);
+  return [...monsters].sort(
+    (a, b) =>
+      (sort === "newest"
+        ? releaseOrder(b.id) - releaseOrder(a.id) || elementIndex(a) - elementIndex(b)
+        : 0) || a.name.localeCompare(b.name, "pt-BR"),
+  );
+}
+
 function MonsterPicker({
   monsters,
   excludedIds,
@@ -1329,8 +1355,24 @@ function MonsterPicker({
 }) {
   const [search, setSearch] = useState("");
   const [element, setElement] = useState<string>("all");
+  const [sort, setSort] = useState<MonsterSort>(() => {
+    try {
+      return localStorage.getItem(MONSTER_SORT_KEY) === "newest" ? "newest" : "name";
+    } catch {
+      return "name";
+    }
+  });
+  const chooseSort = (value: MonsterSort) => {
+    setSort(value);
+    try {
+      localStorage.setItem(MONSTER_SORT_KEY, value);
+    } catch {
+      // sem localStorage, a escolha vale só nesta tela
+    }
+  };
+  const sorted = useMemo(() => sortMonsters(monsters, sort), [monsters, sort]);
   const q = normalize(search);
-  const filtered = monsters.filter(
+  const filtered = sorted.filter(
     (m) =>
       (element === "all" || m.element === element) &&
       (!q || normalize(`${m.name} ${m.family}`).includes(q)),
@@ -1381,6 +1423,24 @@ function MonsterPicker({
             }
           >
             {el.label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Ordenar monstros">
+        <span className="text-sm text-[var(--dim)]">Ordenar:</span>
+        {([["name", "A–Z"], ["newest", "Mais novos"]] as const).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={sort === value}
+            onClick={() => chooseSort(value)}
+            className={`rounded-full px-3 py-1.5 font-display text-sm font-bold ${
+              sort === value
+                ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                : "bg-[var(--surface2)] text-[var(--dim)]"
+            }`}
+          >
+            {label}
           </button>
         ))}
       </div>
