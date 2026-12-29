@@ -1330,12 +1330,15 @@ function releaseOrder(id: number): number {
   return family;
 }
 
+/** "newest": mais estrelas primeiro e, em cada grupo, do mais novo ao mais antigo. */
 function sortMonsters(monsters: Monster[], sort: MonsterSort): Monster[] {
   const elementIndex = (m: Monster) => ELEMENTS.findIndex((el) => el.key === m.element);
   return [...monsters].sort(
     (a, b) =>
       (sort === "newest"
-        ? releaseOrder(b.id) - releaseOrder(a.id) || elementIndex(a) - elementIndex(b)
+        ? b.stars - a.stars ||
+          releaseOrder(b.id) - releaseOrder(a.id) ||
+          elementIndex(a) - elementIndex(b)
         : 0) || a.name.localeCompare(b.name, "pt-BR"),
   );
 }
