@@ -100,17 +100,32 @@ function effectivePrints(
   return map;
 }
 
-function printCountFor(
+function exactArtifacts(
   formation: Formation,
   playerId: number,
   position: number,
   contextDefenseId: number | null,
-): number {
-  let count = 0;
+): { element: string; type: string } {
+  const note = formation.artifactNotes.find(
+    (n) => n.playerId === playerId && n.position === position && n.contextDefenseId === contextDefenseId,
+  );
+  return { element: note?.element ?? "", type: note?.type ?? "" };
+}
+
+/** O jogador já pôs print de runas ou foco de artefatos neste monstro? */
+function hasSet(
+  formation: Formation,
+  playerId: number,
+  position: number,
+  contextDefenseId: number | null,
+): boolean {
   for (const key of effectivePrints(formation, playerId, contextDefenseId).keys()) {
-    if (key.startsWith(`${position}-`)) count++;
+    if (key.startsWith(`${position}-`)) return true;
   }
-  return count;
+  return [null, contextDefenseId].some((context) => {
+    const note = exactArtifacts(formation, playerId, position, context);
+    return Boolean(note.element || note.type);
+  });
 }
 
 function exactRuneNote(
@@ -151,7 +166,11 @@ const ARCHETYPE_PT: Record<string, string> = {
   Material: "Material",
 };
 
-const PRINT_SLOTS = [
+/** Print único com as 6 runas do monstro. */
+const RUNES_SLOT = "runes";
+
+/** Formato antigo (um print por runa e artefato): só dá para ver e remover. */
+const LEGACY_PRINT_SLOTS = [
   { slot: "rune1", label: "Runa 1" },
   { slot: "rune2", label: "Runa 2" },
   { slot: "rune3", label: "Runa 3" },
@@ -161,7 +180,6 @@ const PRINT_SLOTS = [
   { slot: "artifact1", label: "Artefato 1" },
   { slot: "artifact2", label: "Artefato 2" },
 ] as const;
-type PrintSlot = (typeof PRINT_SLOTS)[number]["slot"];
 
 function elementInfo(element: string) {
   if (element === ANY_MONSTER.element) return { key: element, label: "monstro", color: "#94a3b8" };
@@ -1105,11 +1123,13 @@ function FormationCard({
   const ownPrints = activePlayer
     ? formation.prints.filter((pr) => pr.playerId === activePlayer.id)
     : [];
-  const hasVariants = ownPrints.some((pr) => pr.contextDefenseId !== null);
-  const specificCount =
-    contextDefenseId !== null
-      ? ownPrints.filter((pr) => pr.contextDefenseId === contextDefenseId).length
-      : 0;
+  const ownArtifacts = activePlayer
+    ? formation.artifactNotes.filter((n) => n.playerId === activePlayer.id)
+    : [];
+  const ownSets = [...ownPrints, ...ownArtifacts];
+  const hasVariants = ownSets.some((entry) => entry.contextDefenseId !== null);
+  const hasSpecific =
+    contextDefenseId !== null && ownSets.some((entry) => entry.contextDefenseId === contextDefenseId);
   const runeNote = activePlayer
     ? effectiveRuneNote(formation, activePlayer.id, contextDefenseId)
     : "";
@@ -1119,9 +1139,9 @@ function FormationCard({
       <div className="grid grid-cols-3 gap-2">
         {formation.monsterIds.map((monsterId, position) => {
           const monster = monstersById.get(monsterId);
-          const printCount = activePlayer
-            ? printCountFor(formation, activePlayer.id, position, contextDefenseId)
-            : 0;
+          const filled = activePlayer
+            ? hasSet(formation, activePlayer.id, position, contextDefenseId)
+            : false;
           if (!monster) {
             return (
               <div key={position} className="rounded-2xl bg-[var(--surface2)] p-2 text-center text-xs text-[var(--dim)]">
@@ -1182,18 +1202,18 @@ function FormationCard({
                   type="button"
                   aria-label={
                     activePlayer
-                      ? `Prints de runas e artefatos de ${monster.name} no conjunto de ${activePlayer.name} (${printCount} de 8)`
-                      : `Prints de runas e artefatos de ${monster.name} — selecione um jogador primeiro`
+                      ? `Runas e artefatos de ${monster.name} no conjunto de ${activePlayer.name} (${filled ? "preenchido" : "vazio"})`
+                      : `Runas e artefatos de ${monster.name} — selecione um jogador primeiro`
                   }
                   onClick={() => onPrints(position)}
                   className={`mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg px-1 py-1 text-[11px] font-semibold ${
-                    printCount > 0
+                    filled
                       ? "bg-[var(--accent)]/20 text-[var(--accent-strong)]"
                       : "text-[var(--dim)]"
                   }`}
                 >
-                  <ImagePlus size={12} aria-hidden />
-                  {activePlayer ? `Runas ${printCount}/8` : "Runas"}
+                  {filled ? <Check size={12} aria-hidden /> : <ImagePlus size={12} aria-hidden />}
+                  Runas
                 </button>
               )}
             </div>
@@ -1255,12 +1275,10 @@ function FormationCard({
           defesa ou abra “Runas” para ver cada conjunto.
         </p>
       )}
-      {activePlayer && specificCount > 0 && (
+      {activePlayer && hasSpecific && (
         <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-strong)]">
           <Layers size={13} aria-hidden />
-          {specificCount} print{specificCount === 1 ? "" : "s"} específico
-          {specificCount === 1 ? "" : "s"} de {activePlayer.name} contra esta defesa
-          (o resto usa o conjunto geral).
+          {activePlayer.name} tem conjunto específico contra esta defesa (o resto usa o geral).
         </p>
       )}
       {activePlayer && runeNote && (
@@ -2587,7 +2605,7 @@ function FormationForm({
             ? `Cadastrando como ${activePlayer.name}. `
             : "Sem jogador selecionado, o cadastro fica sem autor. "}
           Depois de cadastrar, toque em “Runas” em cada monstro para anexar os
-          prints do seu conjunto (6 runas + 2 artefatos, opcional)
+          print das suas runas e o foco dos artefatos (opcional)
           {kind === "counter"
             ? " — geral ou específico contra cada defesa alvo."
             : "."}
@@ -2626,6 +2644,81 @@ function FormationForm({
   );
 }
 
+/** Foco dos dois artefatos de um monstro, em texto. */
+function ArtifactEditor({
+  formation,
+  playerId,
+  position,
+  context,
+  monsterName,
+}: {
+  formation: Formation;
+  playerId: number;
+  position: number;
+  context: number | null;
+  monsterName: string;
+}) {
+  const queryClient = useQueryClient();
+  const saved = exactArtifacts(formation, playerId, position, context);
+  const general = context !== null ? exactArtifacts(formation, playerId, position, null) : null;
+  const [draft, setDraft] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const changed = draft.element.trim() !== saved.element || draft.type.trim() !== saved.type;
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await api.setArtifactNote({ formationId: formation.id, playerId, contextDefenseId: context, position, ...draft });
+      await queryClient.invalidateQueries({ queryKey: ["state"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não consegui salvar os artefatos.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="mt-5" aria-label={`Artefatos de ${monsterName}`}>
+      <h3 className="font-display text-base font-bold">Artefatos de {monsterName}</h3>
+      {([
+        ["element", "Artefato de elemento - foco em:", "Ex.: dano em Fogo, redução de dano de Água"],
+        ["type", "Artefato de tipo - foco em:", "Ex.: dano crítico da skill 3, recuperação"],
+      ] as const).map(([field, label, example]) => (
+        <label key={field} className="mt-2 block text-sm font-semibold">
+          {label}
+          <input
+            type="text"
+            value={draft[field]}
+            maxLength={200}
+            disabled={saving}
+            onChange={(e) => setDraft({ ...draft, [field]: e.target.value })}
+            placeholder={general?.[field] ? `Do geral: ${general[field]}` : example}
+            className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2.5 text-base font-normal outline-none placeholder:text-[var(--dim)] focus:border-[var(--accent)]"
+          />
+        </label>
+      ))}
+      {error && (
+        <p role="alert" className="mt-2 text-sm font-medium text-[var(--danger)]">
+          {error}
+        </p>
+      )}
+      {changed && (
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving}
+          className="mt-2 flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display font-bold text-[var(--on-accent)] disabled:opacity-50"
+        >
+          {saving ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Check size={16} aria-hidden />}
+          Salvar artefatos
+        </button>
+      )}
+    </section>
+  );
+}
+
 function PrintsSheet({
   formation,
   formations,
@@ -2661,7 +2754,7 @@ function PrintsSheet({
   const [noteDraft, setNoteDraft] = useState("");
   const [savingNote, setSavingNote] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
-  const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const exactNote = formation
     ? exactRuneNote(formation, activePlayer.id, context)
@@ -2693,11 +2786,11 @@ function PrintsSheet({
   const effective = effectivePrints(formation, activePlayer.id, context);
   const generalNote = exactRuneNote(formation, activePlayer.id, null);
 
-  const upload = async (slot: PrintSlot, file: File) => {
+  const upload = async (slot: string, file: File) => {
     setError("");
     setBusySlot(slot);
     try {
-      const image = await compressImage(file, 1200, 0.84);
+      const image = await compressImage(file, 1800, 0.84);
       await api.uploadPrint({
         formationId: formation.id,
         playerId: activePlayer.id,
@@ -2714,7 +2807,7 @@ function PrintsSheet({
     }
   };
 
-  const remove = async (slot: PrintSlot) => {
+  const remove = async (slot: string) => {
     setError("");
     setBusySlot(slot);
     try {
@@ -2752,6 +2845,106 @@ function PrintsSheet({
     }
   };
 
+  const legacyPrints = LEGACY_PRINT_SLOTS.filter(({ slot }) => effective.has(`${position}-${slot}`));
+
+  /** Print de um slot: ver, enviar, trocar e remover (os antigos só ver e remover). */
+  const printTile = (slot: string, label: string) => {
+    const legacy = slot !== RUNES_SLOT;
+    const entry = effective.get(`${position}-${slot}`);
+    const print = entry?.print;
+    const specific = entry?.specific ?? false;
+    const inherited = Boolean(print) && context !== null && !specific;
+    const busy = busySlot === slot;
+    const name = monster?.name ?? "monstro";
+    return (
+      <div key={slot} className="rounded-2xl bg-[var(--surface2)]/70 p-2">
+        {!legacy && (
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            aria-label={`Enviar print das runas de ${name}`}
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void upload(slot, file);
+              e.target.value = "";
+            }}
+          />
+        )}
+        {print ? (
+          <button
+            type="button"
+            aria-label={`Ver print de ${label} de ${name}${specific ? " (específico desta defesa)" : inherited ? " (do conjunto geral)" : ""}`}
+            onClick={() => onView(print.url, `${name} · ${label} · ${activePlayer.name}`)}
+            className="relative block w-full"
+          >
+            <img
+              src={print.url}
+              alt={`${label} de ${name}`}
+              className={`w-full rounded-xl ${legacy ? "h-28 object-cover" : "max-h-72 object-contain"}`}
+            />
+            {(specific || inherited) && (
+              <span
+                className={`absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  specific ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-black/60 text-white"
+                }`}
+              >
+                {specific ? "Específico" : "Do geral"}
+              </span>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={busy}
+            className="flex h-28 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[var(--border)] text-[var(--dim)] disabled:opacity-50"
+          >
+            {busy ? (
+              <Loader2 size={22} className="animate-spin" aria-hidden />
+            ) : (
+              <Upload size={22} aria-hidden />
+            )}
+            <span className="text-sm font-semibold">Enviar print das runas</span>
+          </button>
+        )}
+        {legacy && <p className="mt-1.5 text-center font-display text-sm font-bold">{label}</p>}
+        {print && (
+          <div className="mt-1.5 flex justify-center gap-1">
+            {!legacy && (
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={busy}
+                className="flex items-center gap-1 rounded-lg bg-[var(--bg)] px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+              >
+                {busy && <Loader2 size={12} className="animate-spin" aria-hidden />}
+                {inherited ? "Substituir só aqui" : "Trocar"}
+              </button>
+            )}
+            {!inherited && (
+              <button
+                type="button"
+                aria-label={
+                  specific ? `Remover print específico de ${label} e voltar ao geral` : `Remover print de ${label}`
+                }
+                onClick={() => void remove(slot)}
+                disabled={busy}
+                className="rounded-lg bg-[var(--bg)] px-3 py-1.5 text-xs font-bold text-[var(--danger)] disabled:opacity-50"
+              >
+                Remover
+              </button>
+            )}
+          </div>
+        )}
+        {specific && (
+          <p className="mt-1 text-center text-[11px] text-[var(--dim)]">Remover volta ao print geral.</p>
+        )}
+      </div>
+    );
+  };
+
   return (
     <SheetShell title="RUNAS E ARTEFATOS" onClose={onClose}>
       <div className="flex items-center gap-2 rounded-2xl bg-[var(--surface2)]/70 px-3 py-2.5">
@@ -2762,8 +2955,8 @@ function PrintsSheet({
             {formation.kind === "defense"
               ? "Suas runas nesta defesa. Cada jogador tem o próprio conjunto."
               : context === null
-                ? "Conjunto geral do counter: vale contra todas as defesas alvo, salvo onde houver print específico."
-                : `Contra ${contextTarget ? formationNames(contextTarget) : "esta defesa"}: print específico substitui o geral só aqui; slot sem específico usa o geral.`}
+                ? "Conjunto geral do counter: vale contra todas as defesas alvo, salvo onde houver um específico."
+                : `Contra ${contextTarget ? formationNames(contextTarget) : "esta defesa"}: o que você preencher aqui substitui o geral só nesta defesa; o resto usa o geral.`}
           </span>
         </p>
         <button
@@ -2800,17 +2993,17 @@ function PrintsSheet({
               Geral (base)
             </button>
             {targets.map((target) => {
-              const specific = formation.prints.filter(
-                (pr) =>
-                  pr.playerId === activePlayer.id &&
-                  pr.contextDefenseId === target.id,
-              ).length;
+              const specific = [...formation.prints, ...formation.artifactNotes].some(
+                (entry) =>
+                  entry.playerId === activePlayer.id &&
+                  entry.contextDefenseId === target.id,
+              );
               return (
                 <button
                   key={target.id}
                   type="button"
                   aria-pressed={context === target.id}
-                  aria-label={`Conjunto contra ${formationNames(target)}${specific > 0 ? `, ${specific} prints específicos` : ""}`}
+                  aria-label={`Conjunto contra ${formationNames(target)}${specific ? ", com conjunto específico" : ""}`}
                   onClick={() => setContext(target.id)}
                   className={`flex max-w-full items-center gap-1.5 rounded-full py-1 pl-1 pr-2.5 text-xs font-bold ${
                     context === target.id
@@ -2827,9 +3020,9 @@ function PrintsSheet({
                     })}
                   </span>
                   <span className="max-w-44 truncate">{formationNames(target)}</span>
-                  {specific > 0 && (
+                  {specific && (
                     <span className="shrink-0 rounded-full bg-black/25 px-1.5 text-[11px]">
-                      {specific} específico{specific === 1 ? "" : "s"}
+                      específico
                     </span>
                   )}
                 </button>
@@ -2848,13 +3041,13 @@ function PrintsSheet({
         {formation.monsterIds.map((id, i) => {
           const m = monstersById.get(id);
           if (!m || m.id === ANY_MONSTER.id) return null;
-          const count = printCountFor(formation, activePlayer.id, i, context);
+          const filled = hasSet(formation, activePlayer.id, i, context);
           return (
             <button
               key={i}
               type="button"
               aria-pressed={position === i}
-              aria-label={`Prints de ${m.name} (${count} de 8)`}
+              aria-label={`Runas e artefatos de ${m.name} (${filled ? "preenchido" : "vazio"})`}
               onClick={() => setPosition(i)}
               className={`flex flex-col items-center gap-1 rounded-2xl p-2 ${
                 position === i
@@ -2864,123 +3057,36 @@ function PrintsSheet({
             >
               <MonsterIcon monster={m} sizeClass="h-14 w-14" />
               <span className="w-full truncate font-display font-bold leading-tight">{m.name}</span>
-              <span className="text-[11px] font-semibold text-[var(--dim)]">{count}/8 prints</span>
+              <span className="text-[11px] font-semibold text-[var(--dim)]">{filled ? "✓ Preenchido" : "Vazio"}</span>
             </button>
           );
         })}
       </div>
 
-      <p className="mt-3 text-sm text-[var(--dim)]">
-        Opcional: 8 prints de <strong className="text-[var(--text)]">{monster?.name}</strong> — 1 de cada
-        runa (1 a 6) e 1 de cada artefato
-        {context !== null ? ", neste conjunto específico" : ""}.
-      </p>
+      <h3 className="mt-5 font-display text-base font-bold">Print das runas de {monster?.name}</h3>
+      <p className="text-xs text-[var(--dim)]">Um print só, com as 6 runas aparecendo.</p>
+      <div className="mt-2">{printTile(RUNES_SLOT, "Runas")}</div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {PRINT_SLOTS.map(({ slot, label }) => {
-          const entry = effective.get(`${position}-${slot}`);
-          const print = entry?.print;
-          const specific = entry?.specific ?? false;
-          const inherited = Boolean(print) && context !== null && !specific;
-          const busy = busySlot === slot;
-          return (
-            <div key={slot} className="rounded-2xl bg-[var(--surface2)]/70 p-2">
-              <input
-                ref={(el) => {
-                  fileRefs.current[slot] = el;
-                }}
-                type="file"
-                accept="image/*"
-                aria-label={`Enviar print de ${label} de ${monster?.name ?? "monstro"}`}
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void upload(slot, file);
-                  e.target.value = "";
-                }}
-              />
-              {print ? (
-                <button
-                  type="button"
-                  aria-label={`Ver print de ${label} de ${monster?.name ?? "monstro"}${specific ? " (específico desta defesa)" : inherited ? " (do conjunto geral)" : ""}`}
-                  onClick={() => onView(print.url, `${monster?.name ?? ""} · ${label} · ${activePlayer.name}`)}
-                  className="relative block w-full"
-                >
-                  <img
-                    src={print.url}
-                    alt={`${label} de ${monster?.name ?? "monstro"}`}
-                    className="h-28 w-full rounded-xl object-cover"
-                  />
-                  {(specific || inherited) && (
-                    <span
-                      className={`absolute left-1 top-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                        specific
-                          ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                          : "bg-black/60 text-white"
-                      }`}
-                    >
-                      {specific ? "Específico" : "Do geral"}
-                    </span>
-                  )}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  aria-label={`Adicionar print de ${label}`}
-                  onClick={() => fileRefs.current[slot]?.click()}
-                  disabled={busy}
-                  className="flex h-28 w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-[var(--border)] text-[var(--dim)] disabled:opacity-50"
-                >
-                  {busy ? (
-                    <Loader2 size={22} className="animate-spin" aria-hidden />
-                  ) : (
-                    <Upload size={22} aria-hidden />
-                  )}
-                  <span className="text-xs font-semibold">Enviar print</span>
-                </button>
-              )}
-              <p className="mt-1.5 text-center font-display text-sm font-bold">{label}</p>
-              {print && (
-                <div className="mt-1 flex justify-center gap-1">
-                  <button
-                    type="button"
-                    aria-label={
-                      inherited
-                        ? `Substituir ${label} só contra esta defesa`
-                        : `Trocar print de ${label}`
-                    }
-                    onClick={() => fileRefs.current[slot]?.click()}
-                    disabled={busy}
-                    className="rounded-lg bg-[var(--bg)] px-2 py-1 text-[11px] font-bold disabled:opacity-50"
-                  >
-                    {inherited ? "Substituir aqui" : "Trocar"}
-                  </button>
-                  {!inherited && (
-                    <button
-                      type="button"
-                      aria-label={
-                        specific
-                          ? `Remover print específico de ${label} e voltar ao geral`
-                          : `Remover print de ${label}`
-                      }
-                      onClick={() => void remove(slot)}
-                      disabled={busy}
-                      className="rounded-lg bg-[var(--bg)] px-2 py-1 text-[11px] font-bold text-[var(--danger)] disabled:opacity-50"
-                    >
-                      Remover
-                    </button>
-                  )}
-                </div>
-              )}
-              {specific && (
-                <p className="mt-1 text-center text-[10px] leading-tight text-[var(--dim)]">
-                  Remover volta ao print geral.
-                </p>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {legacyPrints.length > 0 && (
+        <section className="mt-4" aria-label="Prints antigos">
+          <h3 className="font-display text-base font-bold">Prints antigos</h3>
+          <p className="text-xs text-[var(--dim)]">
+            Enviados no formato anterior. Continuam aqui até você remover.
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {legacyPrints.map(({ slot, label }) => printTile(slot, label))}
+          </div>
+        </section>
+      )}
+
+      <ArtifactEditor
+        key={`${formation.id}-${activePlayer.id}-${position}-${context}`}
+        formation={formation}
+        playerId={activePlayer.id}
+        position={position}
+        context={context}
+        monsterName={monster?.name ?? "monstro"}
+      />
 
       <label className="mt-5 block">
         <span className="font-display text-base font-bold">

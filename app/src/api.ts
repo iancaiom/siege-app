@@ -144,6 +144,17 @@ interface DbRuneNote {
   contextDefenseId: number | null;
   notes: string;
 }
+/** Foco dos artefatos de um monstro, escrito pelo jogador; vale por conjunto, como os prints. */
+export interface ArtifactNote {
+  formationId: number;
+  playerId: number;
+  contextDefenseId: number | null;
+  position: number;
+  /** Artefato de elemento. */
+  element: string;
+  /** Artefato de tipo. */
+  type: string;
+}
 /** Voto de um jogador no Guia de Dupes; um por jogador e monstro. */
 export interface DupeVote {
   monsterId: number;
@@ -165,6 +176,7 @@ interface Db {
   prints: DbPrint[];
   runeNotes: DbRuneNote[];
   dupeVotes: DupeVote[];
+  artifactNotes: ArtifactNote[];
 }
 
 const EMPTY_DB: Db = {
@@ -177,6 +189,7 @@ const EMPTY_DB: Db = {
   prints: [],
   runeNotes: [],
   dupeVotes: [],
+  artifactNotes: [],
 };
 
 export interface State {
@@ -201,6 +214,7 @@ export interface State {
       playerId: number | null; contextDefenseId: number | null;
     }[];
     runeNotes: DbRuneNote[];
+    artifactNotes: ArtifactNote[];
   }[];
   dupeVotes: DupeVote[];
   catalog: { total: number; iconsReady: number };
@@ -522,6 +536,7 @@ export const api = {
               })),
           ),
           runeNotes: db.runeNotes.filter((n) => n.formationId === f.id),
+          artifactNotes: db.artifactNotes.filter((n) => n.formationId === f.id),
         })),
     );
     return {
@@ -665,12 +680,14 @@ export const api = {
       draft.formations = draft.formations.filter((f) => f.id !== args.id);
       draft.prints = draft.prints.filter((p) => p.formationId !== args.id);
       draft.runeNotes = draft.runeNotes.filter((n) => n.formationId !== args.id);
+      draft.artifactNotes = draft.artifactNotes.filter((n) => n.formationId !== args.id);
       for (const counter of draft.formations) {
         counter.targetIds = counter.targetIds.filter((id) => id !== args.id);
       }
       // Conjuntos específicos contra a defesa excluída somem com ela.
       draft.prints = draft.prints.filter((p) => p.contextDefenseId !== args.id);
       draft.runeNotes = draft.runeNotes.filter((n) => n.contextDefenseId !== args.id);
+      draft.artifactNotes = draft.artifactNotes.filter((n) => n.contextDefenseId !== args.id);
     });
     for (const path of paths) {
       await deleteRemoteFile(settings, path, `Apagar print da formação ${args.id}`).catch(() => undefined);
@@ -787,6 +804,23 @@ export const api = {
     return { ok: true };
   },
 
+  /** Grava o foco dos artefatos de um monstro; os dois campos vazios apagam. */
+  async setArtifactNote(args: ArtifactNote): Promise<{ ok: boolean }> {
+    const note = { ...args, element: args.element.trim(), type: args.type.trim() };
+    await mutateDb(`Artefatos da formação ${args.formationId}, posição ${args.position + 1}`, (db) => {
+      if (!db.formations.some((f) => f.id === args.formationId)) throw new Error("Formação não encontrada.");
+      db.artifactNotes = db.artifactNotes.filter(
+        (n) =>
+          n.formationId !== args.formationId ||
+          n.playerId !== args.playerId ||
+          n.contextDefenseId !== args.contextDefenseId ||
+          n.position !== args.position,
+      );
+      if (note.element || note.type) db.artifactNotes.push(note);
+    });
+    return { ok: true };
+  },
+
   /** Grava o voto do jogador no Guia de Dupes; `vote: null` apaga. */
   async setDupeVote(args: {
     monsterId: number;
@@ -856,6 +890,7 @@ export const api = {
       draft.players = draft.players.filter((p) => p.id !== args.id);
       draft.prints = draft.prints.filter((p) => p.playerId !== args.id);
       draft.runeNotes = draft.runeNotes.filter((n) => n.playerId !== args.id);
+      draft.artifactNotes = draft.artifactNotes.filter((n) => n.playerId !== args.id);
       draft.dupeVotes = draft.dupeVotes.filter((v) => v.playerId !== args.id);
     });
     for (const path of paths) {
