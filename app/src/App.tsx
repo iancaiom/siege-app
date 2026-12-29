@@ -28,6 +28,7 @@ import {
 import {
   ANY_MONSTER,
   api,
+  isSecondAwakened,
   vsIconBoxes,
   type ApiResponse,
   type IconBox,
@@ -1572,6 +1573,7 @@ function MonsterPicker({
   const [search, setSearch] = useState("");
   const [element, setElement] = useState<string>("all");
   const [stars, setStars] = useState<number | null>(null);
+  const [only2A, setOnly2A] = useState(false);
   const [sort, setSort] = useState<MonsterSort>(() => {
     try {
       return localStorage.getItem(MONSTER_SORT_KEY) === "newest" ? "newest" : "name";
@@ -1593,6 +1595,7 @@ function MonsterPicker({
     (m) =>
       (element === "all" || m.element === element) &&
       (stars === null || m.stars === stars) &&
+      (!only2A || isSecondAwakened(m.id)) &&
       (!q || normalize(`${m.name} ${m.family}`).includes(q)),
   );
   const shown = filtered.slice(0, 400);
@@ -1652,7 +1655,7 @@ function MonsterPicker({
             aria-pressed={stars === value}
             aria-label={value === null ? "Todas as estrelas" : `${value} estrela${value > 1 ? "s" : ""}`}
             onClick={() => setStars(value)}
-            className={`rounded-full px-3 py-1.5 font-display text-sm font-bold ${
+            className={`rounded-full px-2.5 py-1.5 font-display text-sm font-bold ${
               stars === value
                 ? "bg-[var(--accent)] text-[var(--on-accent)]"
                 : "bg-[var(--surface2)] text-[var(--dim)]"
@@ -1661,6 +1664,19 @@ function MonsterPicker({
             {value === null ? "Todas ★" : `${value}★`}
           </button>
         ))}
+        <button
+          type="button"
+          aria-pressed={only2A}
+          aria-label="Só 2º despertar (2A)"
+          onClick={() => setOnly2A(!only2A)}
+          className={`rounded-full px-2.5 py-1.5 font-display text-sm font-bold ${
+            only2A
+              ? "bg-[var(--accent)] text-[var(--on-accent)]"
+              : "bg-[var(--surface2)] text-[var(--dim)]"
+          }`}
+        >
+          2A
+        </button>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Ordenar monstros">
         <span className="text-sm text-[var(--dim)]">Ordenar:</span>
@@ -1702,7 +1718,7 @@ function MonsterPicker({
         </p>
       ) : filtered.length === 0 ? (
         <p className="py-10 text-center text-sm text-[var(--dim)]">
-          {element !== "all" || stars !== null
+          {element !== "all" || stars !== null || only2A
             ? "Nenhum monstro com esses filtros."
             : "Nenhum monstro com esse nome."}
         </p>

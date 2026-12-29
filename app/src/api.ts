@@ -362,6 +362,14 @@ async function mutateDb<T>(
 
 // ---------------------------------------------------------------- catálogo
 
+/**
+ * 2º despertar (2A): no jogo, o id termina em 31–35 (1º despertar: 11–15).
+ * O swgt.io lista só a forma 2A dessas famílias, com o nome sem o "2A".
+ */
+export function isSecondAwakened(id: number): boolean {
+  return id < 1_000_000 && Math.floor((id % 100) / 10) === 3;
+}
+
 let catalogCache: Monster[] | null = null;
 
 async function loadCatalog(force = false): Promise<Monster[]> {
@@ -379,6 +387,7 @@ async function loadCatalog(force = false): Promise<Monster[]> {
   };
   catalogCache = raw.monsters.map((m) => ({
     ...m,
+    name: isSecondAwakened(m.id) ? `${m.name} 2A` : m.name,
     iconUrl:
       m.iconFile && !BLOCKED_ICON_IDS.has(m.id)
         ? `${CDN}/monsters/${m.iconFile}`
