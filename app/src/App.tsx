@@ -327,6 +327,34 @@ type Sheet =
   | { type: "dupes"; monsterId: number }
   | null;
 
+type FinderSlots = (number | null)[];
+const EMPTY_FINDER: FinderSlots = [null, null, null];
+const SLOT_ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] as const;
+
+/**
+ * Compara os monstros procurados com uma defesa. null = não bate; quanto menor,
+ * melhor. Slots "qualquer monstro" aceitam todos menos as exceções e somam 1;
+ * líder em outra posição soma OTHER_LEADER.
+ */
+const OTHER_LEADER = 10;
+function defenseMatchScore(wanted: FinderSlots, defense: Formation): number | null {
+  let best: number | null = null;
+  for (const order of SLOT_ORDERS) {
+    let score = order[0] === 0 ? 0 : OTHER_LEADER;
+    const fits = wanted.every((id, i) => {
+      if (id === null) return true;
+      const slot = order[i] as number;
+      if (defense.monsterIds[slot] === id) return true;
+      score += 1;
+      // Com outro líder, só monstros exatos: "qualquer" traria defesas sem relação.
+      if (order[0] !== 0) return false;
+      return defense.monsterIds[slot] === ANY_MONSTER.id && !defense.slotRules[slot]?.exceptIds.includes(id);
+    });
+    if (fits && (best === null || score < best)) best = score;
+  }
+  return best;
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const state = useQuery({ queryKey: ["state"], queryFn: () => api.getState({}) });
@@ -334,6 +362,8 @@ export function App() {
   const mainRef = useRef<HTMLElement>(null);
   const [search, setSearch] = useState("");
   const [targetFilter, setTargetFilter] = useState<number | null>(null);
+  const [finder, setFinder] = useState<FinderSlots>(EMPTY_FINDER);
+  const [finderPosition, setFinderPosition] = useState<number | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [detailMonsterId, setDetailMonsterId] = useState<number | null>(null);
   const [viewer, setViewer] = useState<{ url: string; title: string } | null>(null);
@@ -395,7 +425,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, activePlayerId]);
 
-  const openPrints = (formation: Formation, position: number) => {
+  const openPrints = (formation: Formation, position: number, initialContext: number | null = null) => {
     if (!activePlayer) {
       setSheet({ type: "players" });
       return;
@@ -404,12 +434,7 @@ export function App() {
       type: "prints",
       formationId: formation.id,
       position,
-      initialContext:
-        formation.kind === "counter" &&
-        targetFilter !== null &&
-        formation.targetIds.includes(targetFilter)
-          ? targetFilter
-          : null,
+      initialContext,
     });
   };
 
@@ -487,6 +512,31 @@ export function App() {
       formationMatches(f, q) &&
       (targetFilter === null || f.targetIds.includes(targetFilter)),
   );
+  const finding = finder.some((id) => id !== null);
+  /** Counters mostrados, com a defesa alvo que vale para as runas do card. */
+  const counterResults = visibleCounters
+    .map((counter) => {
+      if (!finding) {
+        const targeted = targetFilter !== null && counter.targetIds.includes(targetFilter);
+        return { counter, contextId: targeted ? targetFilter : null, score: 0 };
+      }
+      let best: { counter: Formation; contextId: number | null; score: number } | null = null;
+      for (const defense of defenses) {
+        if (!counter.targetIds.includes(defense.id)) continue;
+        const score = defenseMatchScore(finder, defense);
+        if (score !== null && (best === null || score < best.score)) best = { counter, contextId: defense.id, score };
+      }
+      return best;
+    })
+    .filter((result) => result !== null)
+    .sort((a, b) => a.score - b.score);
+  const sameLeader = counterResults.filter((result) => result.score < OTHER_LEADER);
+  const otherLeader = counterResults.filter((result) => result.score >= OTHER_LEADER);
+  // O filtro por uma defesa cadastrada e as 3 caixas não valem ao mesmo tempo.
+  const filterByDefense = (defenseId: number) => {
+    setTargetFilter(defenseId);
+    setFinder(EMPTY_FINDER);
+  };
   const filterDefense = targetFilter
     ? defenses.find((f) => f.id === targetFilter)
     : undefined;
@@ -802,7 +852,7 @@ export function App() {
                     onDelete={() => setConfirmDelete(f)}
                     onViewPrint={(url) => setViewer({ url, title: formationTitle(f) })}
                     onShowCounters={() => {
-                      setTargetFilter(f.id);
+                      filterByDefense(f.id);
                       setTab("counter");
                     }}
                     onAddCounter={() =>
@@ -817,6 +867,15 @@ export function App() {
 
         {data && tab === "counter" && (
           <>
+            {(finding || !searching) && (
+              <DefenseFinder
+                slots={finder}
+                monstersById={monstersById}
+                onPick={setFinderPosition}
+                onClear={(position) => setFinder(finder.map((id, i) => (i === position ? null : id)))}
+                onClearAll={() => setFinder(EMPTY_FINDER)}
+              />
+            )}
             {filterDefense && (
               <div className="mb-4 flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm">
                 <Target size={16} className="shrink-0 text-[var(--accent)]" aria-hidden />
@@ -833,40 +892,56 @@ export function App() {
                 </button>
               </div>
             )}
-            {visibleCounters.length === 0 ? (
+            {finding && (
+              <p role="status" className="mb-3 text-center text-sm font-semibold text-[var(--dim)]">
+                {counterResults.length === 1
+                  ? "1 counter encontrado"
+                  : `${counterResults.length} counters encontrados`}
+              </p>
+            )}
+            {counterResults.length === 0 ? (
               <EmptyState
                 title={counters.length === 0 ? "Nenhum counter cadastrado ainda" : "Nada encontrado"}
                 body={
                   counters.length === 0
                     ? "Cadastre um counter e ligue ele a uma ou mais defesas alvo. O mesmo counter pode servir contra várias defesas."
-                    : "Nenhum counter bate com a busca ou o filtro atual."
+                    : finding
+                      ? "Ninguém cadastrou um counter contra essa defesa ainda. Tente com menos monstros."
+                      : "Nenhum counter bate com a busca ou o filtro atual."
                 }
               />
             ) : (
-              <div className="grid gap-4 sm:grid-cols-2">
-                {visibleCounters.map((f) => (
-                  <FormationCard
-                    key={f.id}
-                    formation={f}
-                    monstersById={monstersById}
-                    formations={data.formations}
-                    activePlayer={activePlayer}
-                    playersById={playersById}
-                    contextDefenseId={
-                      targetFilter !== null && f.targetIds.includes(targetFilter)
-                        ? targetFilter
-                        : null
-                    }
-                    onMonster={setDetailMonsterId}
-                    onPrints={(position) => openPrints(f, position)}
-                    onEdit={() => setSheet({ type: "form", kind: "counter", editing: f })}
-                    onDelete={() => setConfirmDelete(f)}
-                    onViewPrint={(url) => setViewer({ url, title: formationTitle(f) })}
-                    onManageTargets={() => setSheet({ type: "targets", counterId: f.id })}
-                    onFilterTarget={(defenseId) => setTargetFilter(defenseId)}
-                  />
-                ))}
-              </div>
+              [sameLeader, otherLeader].map((group, i) =>
+                group.length === 0 ? null : (
+                  <section key={i} className={i === 1 && sameLeader.length > 0 ? "mt-6" : ""}>
+                    {i === 1 && (
+                      <h2 className="mb-3 font-display text-base font-bold">
+                        Mesmos monstros, com outro líder
+                      </h2>
+                    )}
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {group.map(({ counter: f, contextId }) => (
+                        <FormationCard
+                          key={f.id}
+                          formation={f}
+                          monstersById={monstersById}
+                          formations={data.formations}
+                          activePlayer={activePlayer}
+                          playersById={playersById}
+                          contextDefenseId={contextId}
+                          onMonster={setDetailMonsterId}
+                          onPrints={(position) => openPrints(f, position, contextId)}
+                          onEdit={() => setSheet({ type: "form", kind: "counter", editing: f })}
+                          onDelete={() => setConfirmDelete(f)}
+                          onViewPrint={(url) => setViewer({ url, title: formationTitle(f) })}
+                          onManageTargets={() => setSheet({ type: "targets", counterId: f.id })}
+                          onFilterTarget={filterByDefense}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ),
+              )
             )}
           </>
         )}
@@ -940,6 +1015,21 @@ export function App() {
           onClose={() => setSheet(null)}
           onSwitchPlayer={() => setSheet({ type: "players" })}
           onView={(url, title) => setViewer({ url, title })}
+        />
+      )}
+
+      {finderPosition !== null && data && (
+        <MonsterPicker
+          monsters={data.monsters}
+          excludedIds={finder.filter((id, i): id is number => id !== null && i !== finderPosition)}
+          allowAny={false}
+          onPick={(monster) => {
+            setFinder(finder.map((id, i) => (i === finderPosition ? monster.id : id)));
+            setTargetFilter(null);
+            setFinderPosition(null);
+          }}
+          onClose={() => setFinderPosition(null)}
+          onMonsterDetail={setDetailMonsterId}
         />
       )}
 
@@ -1923,6 +2013,85 @@ function MonsterBrowser({
   );
 }
 
+/** Três caixas para montar a defesa inimiga e achar os counters dela. */
+function DefenseFinder({
+  slots,
+  monstersById,
+  onPick,
+  onClear,
+  onClearAll,
+}: {
+  slots: FinderSlots;
+  monstersById: Map<number, Monster>;
+  onPick: (position: number) => void;
+  onClear: (position: number) => void;
+  onClearAll: () => void;
+}) {
+  return (
+    <section
+      aria-label="Encontrar counters para uma defesa"
+      className="mx-auto mb-5 max-w-md rounded-3xl border border-[var(--accent)]/60 bg-[var(--surface)] p-3 text-center"
+    >
+      <h2 className="font-display text-base font-bold">Qual defesa você quer vencer?</h2>
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        {slots.map((id, position) => {
+          const monster = id !== null ? monstersById.get(id) : undefined;
+          const slotName = position === 0 ? "líder" : `${position + 1}º monstro`;
+          return (
+            <div key={position} className="relative">
+              <button
+                type="button"
+                aria-label={monster ? `Trocar ${slotName} da defesa: ${monster.name}` : `Escolher ${slotName} da defesa`}
+                onClick={() => onPick(position)}
+                className={`flex h-full w-full flex-col items-center gap-1 rounded-2xl border-2 px-1 pb-2 pt-3 ${
+                  position === 0 ? "border-[var(--accent)]" : "border-[var(--border)]"
+                } ${monster ? "bg-[var(--surface2)]" : "border-dashed bg-[var(--surface2)]/50"}`}
+              >
+                {monster ? (
+                  <MonsterIcon monster={monster} sizeClass="h-12 w-12" />
+                ) : (
+                  <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--bg)] text-[var(--dim)]">
+                    <Plus size={22} aria-hidden />
+                  </span>
+                )}
+                <span className={`w-full truncate font-display text-sm font-bold ${monster ? "" : "text-[var(--dim)]"}`}>
+                  {monster?.name ?? "Escolher"}
+                </span>
+              </button>
+              {position === 0 && (
+                <span className="pointer-events-none absolute -top-2 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-[var(--accent)] px-2 py-0.5 font-display text-[10px] font-bold text-[var(--on-accent)]">
+                  <Crown size={10} aria-hidden /> LÍDER
+                </span>
+              )}
+              {monster && (
+                <button
+                  type="button"
+                  aria-label={`Tirar ${monster.name} da procura`}
+                  onClick={() => onClear(position)}
+                  className="absolute right-0 top-0 rounded-full p-1.5 text-[var(--dim)]"
+                >
+                  <X size={14} aria-hidden />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {slots.some((id) => id !== null) ? (
+        <button
+          type="button"
+          onClick={onClearAll}
+          className="mt-2 rounded-lg px-3 py-1.5 text-xs font-bold text-[var(--accent-strong)]"
+        >
+          Limpar e ver todos os counters
+        </button>
+      ) : (
+        <p className="mt-2 text-xs text-[var(--dim)]">Escolha de 1 a 3 monstros para ver os counters.</p>
+      )}
+    </section>
+  );
+}
+
 function MonsterPicker({
   monsters,
   excludedIds,
@@ -1930,11 +2099,14 @@ function MonsterPicker({
   onClose,
   onMonsterDetail,
   exceptions,
+  allowAny = true,
 }: {
   monsters: Monster[];
   excludedIds: number[];
   /** Modo exceções: cada toque marca/desmarca e a tela só fecha em "Concluir". */
   exceptions?: number[];
+  /** Mostra o botão "Qualquer monstro". */
+  allowAny?: boolean;
   onPick: (monster: Monster) => void;
   onClose: () => void;
   onMonsterDetail: (id: number) => void;
@@ -1950,7 +2122,7 @@ function MonsterPicker({
         markedIds={exceptions}
         autoFocus
       >
-        {!exceptions && (
+        {!exceptions && allowAny && (
           <button
             type="button"
             aria-label="Qualquer monstro: deixar esta posição livre"
